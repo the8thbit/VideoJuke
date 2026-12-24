@@ -5,7 +5,7 @@ import { normalizeConfig } from '../src/shared/config/normalize';
 import { asIsoTimestamp, asProcessedVideoPath, asSourceVideoPath } from '../src/shared/types/brand';
 import { toClientConfig, type ClientConfig } from '../src/shared/types/config';
 import type { PlayableVideo, QueuedVideo } from '../src/shared/types/video';
-import { createPlaybackQueue } from '../src/client/core/queue/playbackQueue';
+import { createPlaybackQueue, decodeClassOf } from '../src/client/core/queue/playbackQueue';
 import { fakeDocument, settle } from './support/fakeMedia';
 
 const silentLogger = {
@@ -177,6 +177,62 @@ describe('playback queue under rapid stepping', () => {
     assert.ok(reportedErrors.length > 0, 'the failures must reach the server');
     assert.ok(reportedErrors.length < 20, 'and it must stop before exhausting the library');
     queue.cleanup();
+  });
+
+  it('test-plays one video of a kind, not every video it queues', async () => {
+    // The probe opens a decoder and plays the candidate. A refill follows every
+    // dequeue, so probing each one put that work in the first second of every
+    // video, where it could hold up the picture that had just started.
+    const { document, created } = fakeDocument();
+    let served = 0;
+    const queue = createPlaybackQueue({
+      api: {
+        takeNextVideo: async () => {
+          served += 1;
+          return served > 4 ? null : playable(`v${served}`);
+        },
+        recordVideoError: async () => undefined,
+      },
+      config: clientConfig({ video: { playbackQueueSize: 5, playbackQueueInitializationThreshold: 3 } }),
+      logger: silentLogger,
+      origin: null,
+      document: document as unknown as Document,
+    });
+
+    await queue.fill(4);
+    assert.equal(queue.size(), 4);
+    assert.equal(created[0]?.playCalls, 1, 'four videos of one codec need one probe');
+    queue.cleanup();
+  });
+
+  it('keeps test-playing a kind of video that has not yet played', async () => {
+    const broken = new Set(['file:///temp/processed_v0.mp4', 'file:///temp/processed_v1.mp4']);
+    const { queue, reportedErrors } = makeQueue(4, undefined, broken);
+
+    await queue.fill(2);
+    assert.equal(reportedErrors.length, 2, 'both broken files must be probed and dropped');
+    assert.deepEqual(
+      queue.snapshot().map((entry) => entry.filename),
+      ['v2.mp4', 'v3.mp4'],
+    );
+    queue.cleanup();
+  });
+
+  it('files a larger frame and an unnamed codec under their own verdicts', () => {
+    const base = playable('a');
+    const withVideo = (video: PlayableVideo['metadata']['video']): PlayableVideo => ({
+      ...base,
+      metadata: { ...base.metadata, video },
+    });
+    assert.equal(decodeClassOf(base), 'h264|standard');
+    assert.equal(
+      decodeClassOf(withVideo({ width: 3840, height: 2160, framesPerSecond: 30, codec: 'HEVC' })),
+      'hevc|large',
+    );
+    assert.equal(
+      decodeClassOf(withVideo({ width: 1920, height: 1080, framesPerSecond: 30, codec: null })),
+      null,
+    );
   });
 
   it('releases its probe element on cleanup', async () => {

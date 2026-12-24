@@ -68,6 +68,22 @@ const delay = (milliseconds: number): Promise<void> =>
     setTimeout(() => resolve(), milliseconds);
   });
 
+/** The largest frame that counts as ordinary; anything bigger is its own class. */
+const STANDARD_FRAME_PIXELS = 1920 * 1088;
+
+/**
+ * What a decode verdict is remembered under: the video codec, and whether the
+ * frame is larger than 1080p, which is where a device that plays a codec at all
+ * most often stops playing it. Null when the file did not say what it holds,
+ * and such a file is always probed.
+ */
+export const decodeClassOf = (video: PlayableVideo): string | null => {
+  const stream = video.metadata.video;
+  if (stream.codec === null || stream.codec === '') return null;
+  const pixels = (stream.width === null ? 0 : stream.width) * (stream.height === null ? 0 : stream.height);
+  return `${stream.codec.toLowerCase()}|${pixels > STANDARD_FRAME_PIXELS ? 'large' : 'standard'}`;
+};
+
 const containsPath = (videos: readonly QueuedVideo[], path: string): boolean => {
   for (let index = 0; index < videos.length; index += 1) {
     const entry = videos[index];
@@ -103,6 +119,20 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
   let epoch = 0;
 
   let probeElement: HTMLVideoElement | null = null;
+  /**
+   * The kinds of video this device has already been seen to decode.
+   *
+   * A refill follows every dequeue by a tenth of a second, so the probe below
+   * used to open a third decoder - and play the candidate - in the first second
+   * or so of every video. On a machine with little decoding to spare that held
+   * up the picture of the video that had just started while its sound carried
+   * on. One good verdict per kind of video is enough to know the device can
+   * decode that kind, so the kinds that passed are remembered and their probes
+   * skipped. A file that is damaged rather than unsupported is still caught,
+   * by the player, when it fails to load. A kind is never remembered as bad:
+   * one broken file says nothing about the next.
+   */
+  const decodable: { [decodeClass: string]: true } = {};
   let pendingFill: ReturnType<typeof setTimeout> | null = null;
   let monitorTimer: ReturnType<typeof setInterval> | null = null;
   let disposed = false;
@@ -181,6 +211,15 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
       }, config.timeouts.videoTestTimeout);
     });
 
+  /** `probe`, skipped for a kind of video this device has already decoded. */
+  const isPlayable = async (video: PlayableVideo): Promise<boolean> => {
+    const decodeClass = decodeClassOf(video);
+    if (decodeClass !== null && decodable[decodeClass] === true) return true;
+    const playable = await probe(video);
+    if (playable && decodeClass !== null) decodable[decodeClass] = true;
+    return playable;
+  };
+
   const fillTo = async (
     target: number,
     onProgress: ((progress: QueueProgress) => void) | null,
@@ -226,7 +265,7 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
       }
       consecutiveDuplicates = 0;
 
-      if (!(await probe(video))) {
+      if (!(await isPlayable(video))) {
         consecutiveUnplayable += 1;
         logger.debug(`dropping unplayable video: ${video.filename}`);
         await attemptAsync(() => api.recordVideoError(`unplayable video: ${video.filename}`));
