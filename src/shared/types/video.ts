@@ -102,4 +102,6 @@ export type PlaybackOrigin = 'queue' | 'history';
 export interface QueuedVideo {
   readonly video: PlayableVideo;
   readonly origin: PlaybackOrigin;
+  /** The deck whose queue it was drawn from, when that is known. */
+  readonly deckId?: string;
 }

@@ -8,6 +8,7 @@ import {
   PERFORMANCE_MODES,
   PROCESS_PRIORITIES,
   type ConfigIssue,
+  type DeckConfig,
   type DirectoryConfig,
 } from '../../../shared/types/config';
 import type { Logger } from '../../../shared/types/logging';
@@ -16,6 +17,7 @@ import { attemptAsync } from '../../../shared/types/result';
 import type { ConfigPatch, EditableConfig, LogRecord } from '../../../shared/types/settings';
 import {
   INITIAL_PIPELINE_STATE,
+  type DeckStatus,
   type PhaseState,
   type PipelineState,
   type ServiceStatus,
@@ -70,6 +72,10 @@ export interface OptionsPanelDeps {
   readonly onPlay: () => void;
   /** The way back to the video, in playback mode. */
   readonly onClose: () => void;
+  /** Stop playing and go back to the start screen, in playback mode. */
+  readonly onStop: () => void;
+  /** A deck was picked from the list; the app tells the server. */
+  readonly onSelectDeck: (deckId: string) => void;
   /** A save went through; the app re-reads the settings it plays with. */
   readonly onSaved: () => void;
   /** Only where there is a server to change, i.e. the TV. */
@@ -107,6 +113,11 @@ const HIDDEN_CLASS = 'hidden';
 const REDO_PREFERENCE_KEY = 'videojuke.stepButtonsRedo';
 /** How long a Clear button waits for the second press that confirms it. */
 const CONFIRM_WINDOW_MS = 4000;
+/**
+ * How long a deck picked here is shown as selected whatever the server says: a
+ * status already on its way when it was picked still names the old one.
+ */
+const DECK_CHOICE_GRACE_MS = 5000;
 /** How often the log is re-read while the panel is open. */
 const LOG_POLL_INTERVAL_MS = 2000;
 /** Rows kept in the log; the server keeps the same number. */
@@ -121,7 +132,7 @@ const KEY_ESCAPE = 27;
 
 /** The top-level sections, most-used first; anything new is appended. */
 const SECTION_ORDER: readonly (readonly [string, string])[] = [
-  ['directories', 'Video directories'],
+  ['decks', 'Decks and their directories'],
   ['selection', 'Selection'],
   ['images', 'Images'],
   ['files', 'Files and scanning'],
@@ -142,7 +153,7 @@ const SECTION_ORDER: readonly (readonly [string, string])[] = [
 ];
 
 /** Sections open when the panel is first drawn. */
-const OPEN_SECTIONS: readonly string[] = ['directories', 'selection', 'images', 'files', 'startup'];
+const OPEN_SECTIONS: readonly string[] = ['decks', 'selection', 'images', 'files', 'startup'];
 
 /** Fields the panel never shows. The token is the key to the API itself. */
 const HIDDEN_PATHS: readonly string[] = ['network.server.authToken'];
@@ -160,8 +171,10 @@ const choicesFor = (path: string): readonly string[] | null => {
 };
 
 const HINTS: Readonly<Record<string, string>> = {
-  directories:
-    'The bias sets how often a directory is chosen against the others: 2 counts twice as ' +
+  decks:
+    'A deck is a library of its own: its directories, its index and its queues. Every deck is ' +
+    'kept indexed and queued, and the one selected at the top of this panel is the one videos ' +
+    'are drawn from. The bias sets how often a directory is chosen against the others: 2 counts twice as ' +
     'much as 1, and 0 means only once the others have nothing left. Whether a bigger ' +
     'directory also comes round more often is set under Selection.',
   'selection.scaleBiasByDirectorySize':
@@ -193,6 +206,9 @@ const HINTS: Readonly<Record<string, string>> = {
     'The default for each new session. The toggle on the Queue button changes only this one.',
   'startup.autoPlayAfterQueue':
     'The default for each new session. The toggle on the Play button changes only this one.',
+  'startup.waitForAllDecks':
+    'Off: Play is ready as soon as the selected deck has videos prepared, and the other decks ' +
+    'are prepared behind it. On: Play waits until every deck has videos prepared.',
   'startup.restoreOnLaunch':
     'Load the saved index and queue when VideoJuke starts, so it carries on where it left ' +
     'off. An index that no longer matches the settings still waits for Index.',
@@ -306,6 +322,10 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
   let invalid: Record<string, string> = {};
   /** Each field's row, so issues from a refused save can be shown beside it. */
   let rows: Record<string, HTMLElement> = {};
+  /** Each settings section, so one can be opened from elsewhere in the panel. */
+  let sections: Record<string, HTMLDetailsElement> = {};
+  /** Set when New deck was pressed before the settings had been read. */
+  let newDeckWanted = false;
   let lastLogSequence = 0;
   let logTimer: ReturnType<typeof setInterval> | null = null;
   let disposed = false;
@@ -331,6 +351,20 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
   const title = create('h2', 'options-title', 'VideoJuke');
   header.appendChild(title);
   content.appendChild(header);
+
+  const deckBar = create('div', 'options-deckbar');
+  const deckLabel = create('label', 'options-deckbar-label', 'Deck');
+  const deckSelect = create('select', 'options-input options-deck-select');
+  deckSelect.title = 'The deck videos are drawn from';
+  const newDeckButton = create('button', 'options-button', 'New deck');
+  newDeckButton.type = 'button';
+  const stopButton = create('button', 'options-button options-stop hidden', 'Stop and return to menu');
+  stopButton.type = 'button';
+  deckBar.appendChild(deckLabel);
+  deckBar.appendChild(deckSelect);
+  deckBar.appendChild(newDeckButton);
+  deckBar.appendChild(stopButton);
+  content.appendChild(deckBar);
 
   const steps = create('div', 'options-steps');
   content.appendChild(steps);
@@ -579,7 +613,7 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
         run: () => deps.onClose(),
       };
     }
-    if (pipeline.queue.status === 'done' || deps.playAlwaysReady) {
+    if (playReady()) {
       return { label: 'Play', enabled: true, toggle: false, pressed: false, run: () => deps.onPlay() };
     }
     return {
@@ -590,6 +624,91 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
       run: () => setAuto('autoPlay', !pipeline.autoPlay),
     };
   };
+
+  /** The decks as the server lists them; a server from before decks lists none. */
+  const deckStatuses = (): readonly DeckStatus[] => pipeline.decks ?? [];
+
+  /** Whether Play has something to play: the server's word for it. */
+  const playReady = (): boolean =>
+    deps.playAlwaysReady ||
+    (pipeline.readyToPlay === undefined ? pipeline.queue.status === 'done' : pipeline.readyToPlay);
+
+  /** A deck as its line in the list reads: its name, and how far along it is. */
+  const describeDeck = (deck: DeckStatus): string => {
+    const count = `${deck.totalVideos} video${deck.totalVideos === 1 ? '' : 's'}`;
+    if (deck.index.status === 'running') return `${deck.name} - indexing`;
+    if (deck.index.status === 'idle') return `${deck.name} - not indexed`;
+    if (deck.index.status === 'error') return `${deck.name} - no videos found`;
+    if (deck.queue.status === 'done') return `${deck.name} - ${count}, ready`;
+    if (deck.queue.status === 'running') return `${deck.name} - ${count}, preparing`;
+    if (deck.queue.status === 'error') return `${deck.name} - ${count}, could not prepare`;
+    return `${deck.name} - ${count}`;
+  };
+
+  /** What the list was last drawn from, so it is only redrawn when that changes. */
+  let deckListSignature = '';
+
+  const renderDecks = (): void => {
+    const list = deckStatuses();
+    setClass(deckBar, HIDDEN_CLASS, list.length === 0);
+    setClass(stopButton, HIDDEN_CLASS, mode !== 'playback');
+    const lines = list.map(describeDeck);
+    const signature = JSON.stringify([list.map((deck) => deck.id), lines]);
+    // Redrawing closes a list the viewer has open, so only when it differs.
+    if (signature !== deckListSignature) {
+      deckListSignature = signature;
+      deckSelect.innerHTML = '';
+      for (let index = 0; index < list.length; index += 1) {
+        const deck = list[index] as DeckStatus;
+        const option = create('option', undefined, lines[index]);
+        option.value = deck.id;
+        deckSelect.appendChild(option);
+      }
+    }
+    if (deckSelect.value !== pipeline.activeDeckId) deckSelect.value = pipeline.activeDeckId;
+  };
+
+  /** The deck picked here, until the server's status agrees or the grace runs out. */
+  let chosenDeck: { readonly id: string; readonly until: number } | null = null;
+
+  /** The pipeline as it reads with one deck selected: that deck's own steps. */
+  const selecting = (state: PipelineState, deckId: string): PipelineState => {
+    const list = state.decks ?? [];
+    for (let index = 0; index < list.length; index += 1) {
+      const deck = list[index] as DeckStatus;
+      if (deck.id !== deckId) continue;
+      return {
+        ...state,
+        activeDeckId: deckId,
+        // An index run through the decks goes on being shown as it was.
+        index: state.index.status === 'running' ? state.index : deck.index,
+        queue: deck.queue,
+        readyToPlay: deck.queue.status === 'done' && (state.waitingForDecks ?? []).length === 0,
+      };
+    }
+    return state;
+  };
+
+  /** What the server said, with the deck picked here still showing as selected. */
+  const withChoice = (state: PipelineState): PipelineState => {
+    if (chosenDeck === null) return state;
+    if (state.activeDeckId === chosenDeck.id || Date.now() >= chosenDeck.until) {
+      chosenDeck = null;
+      return state;
+    }
+    return selecting(state, chosenDeck.id);
+  };
+
+  deckSelect.addEventListener('change', () => {
+    const deckId = deckSelect.value;
+    if (deckId === '' || deckId === pipeline.activeDeckId) return;
+    chosenDeck = { id: deckId, until: Date.now() + DECK_CHOICE_GRACE_MS };
+    pipeline = selecting(pipeline, deckId);
+    disarm();
+    renderSteps();
+    deps.onSelectDeck(deckId);
+  });
+  stopButton.addEventListener('click', () => deps.onStop());
 
   const describePhase = (phase: PhaseState, idle: string): string => {
     if (phase.status === 'idle') return idle;
@@ -619,6 +738,7 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
   };
 
   const renderSteps = (): void => {
+    renderDecks();
     actions.index = indexAction();
     actions.queue = queueAction();
     actions.play = playAction();
@@ -627,8 +747,22 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
       indexStep,
       actions.index,
       pipeline.index,
-      describePhase(pipeline.index, 'Find the videos in the configured directories.'),
+      describePhase(
+        pipeline.index,
+        deckStatuses().length > 1
+          ? "Find the videos in every deck's directories."
+          : 'Find the videos in the configured directories.',
+      ),
     );
+
+    // The other decks are prepared behind the selected one; one line says how
+    // far that has got, since their own steps are not on screen.
+    const others = deckStatuses().filter((deck) => deck.id !== pipeline.activeDeckId);
+    const othersReady = others.filter((deck) => deck.queue.status === 'done').length;
+    const otherDecksLine =
+      others.length > 0 && pipeline.queue.status !== 'idle'
+        ? [`Other decks ready: ${othersReady} of ${others.length}`]
+        : [];
 
     // Once the step is done the rest of the queue is still built in the
     // background; the server's message then lists those videos below its first
@@ -640,6 +774,7 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
         ? [
             `${status.preprocessedQueue.current} of ${status.preprocessedQueue.target} videos prepared`,
             ...backgroundLines,
+            ...otherDecksLine,
           ].join('\n')
         : null;
     renderStep(
@@ -647,13 +782,18 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
       actions.queue,
       pipeline.queue,
       queued ??
-        describePhase(
-          pipeline.queue,
-          pipeline.index.status === 'done'
-            ? 'Transcode the first videos.'
-            : 'Runs once the index is done, or straight after it when auto queue is on.',
-        ),
+        [
+          describePhase(
+            pipeline.queue,
+            pipeline.index.status === 'done'
+              ? 'Transcode the first videos.'
+              : 'Runs once the index is done, or straight after it when auto queue is on.',
+          ),
+          ...otherDecksLine,
+        ].join('\n'),
     );
+
+    const waitingFor = pipeline.waitingForDecks ?? [];
 
     renderStep(
       playStep,
@@ -661,9 +801,11 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
       null,
       mode === 'playback'
         ? 'Close this panel and carry on watching.'
-        : pipeline.queue.status === 'done' || deps.playAlwaysReady
+        : playReady()
           ? 'Start watching.'
-          : 'Starts once the queue is ready, or straight after it when auto play is on.',
+          : pipeline.queue.status === 'done' && waitingFor.length > 0
+            ? `Waiting for every deck to be ready: ${waitingFor.join(', ')}.`
+            : 'Starts once the queue is ready, or straight after it when auto play is on.',
     );
     renderBanner();
   };
@@ -875,32 +1017,23 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
     row.appendChild(create('div', 'options-field-error'));
   };
 
-  const renderDirectories = (value: readonly DirectoryConfig[], parent: HTMLElement): void => {
-    const path = 'directories';
-    const row = makeRow(path, 'Directories and their bias', parent);
-    setClass(row, 'wide', true);
-    const list = create('div', 'options-directories');
-    row.appendChild(list);
+  /** One deck's directory lines: what was typed, or why it cannot be read. */
+  type DirectoryRead =
+    | { readonly ok: true; readonly directories: DirectoryConfig[] }
+    | { readonly ok: false; readonly reason: string };
 
+  /**
+   * The editable list of one deck's directories and their biases. `onChange`
+   * fires for every edit; `read` is what the list holds at that moment.
+   */
+  const buildDirectoryList = (
+    initial: readonly DirectoryConfig[],
+    onChange: () => void,
+  ): { readonly element: HTMLElement; readonly read: () => DirectoryRead; readonly focus: () => void } => {
+    const element = create('div', 'options-directories');
+    const list = create('div');
+    element.appendChild(list);
     const entries: { path: HTMLInputElement; bias: HTMLInputElement; line: HTMLElement }[] = [];
-
-    const collect = (): void => {
-      const result: DirectoryConfig[] = [];
-      for (let index = 0; index < entries.length; index += 1) {
-        const entry = entries[index];
-        if (entry === undefined) continue;
-        const directory = entry.path.value.trim();
-        if (directory === '') continue;
-        const text = entry.bias.value.trim();
-        const bias = text === '' ? 1 : Number(text);
-        if (!isFinite(bias) || bias < 0) {
-          markInvalid(path, `The bias for ${directory} must be a number of 0 or more`);
-          return;
-        }
-        result.push({ directory, bias });
-      }
-      record(path, result, value);
-    };
 
     const addLine = (entry: DirectoryConfig | null): void => {
       const line = create('div', 'options-directory');
@@ -921,10 +1054,10 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
         const at = entries.indexOf(view);
         if (at !== -1) entries.splice(at, 1);
         if (line.parentNode !== null) line.parentNode.removeChild(line);
-        collect();
+        onChange();
       });
-      pathInput.addEventListener('input', collect);
-      biasInput.addEventListener('input', collect);
+      pathInput.addEventListener('input', onChange);
+      biasInput.addEventListener('input', onChange);
       line.appendChild(pathInput);
       line.appendChild(create('span', 'options-directory-label', 'bias'));
       line.appendChild(biasInput);
@@ -933,17 +1066,163 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
       entries.push(view);
     };
 
-    for (let index = 0; index < value.length; index += 1) {
-      addLine(value[index] ?? null);
+    for (let index = 0; index < initial.length; index += 1) {
+      addLine(initial[index] ?? null);
     }
+    const focusLast = (): void => {
+      const last = entries[entries.length - 1];
+      if (last !== undefined) last.path.focus();
+    };
     const add = create('button', 'options-button options-small', 'Add directory');
     add.type = 'button';
     add.addEventListener('click', () => {
       addLine(null);
-      const last = entries[entries.length - 1];
-      if (last !== undefined) last.path.focus();
+      focusLast();
     });
+    element.appendChild(add);
+
+    const read = (): DirectoryRead => {
+      const directories: DirectoryConfig[] = [];
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        if (entry === undefined) continue;
+        const directory = entry.path.value.trim();
+        if (directory === '') continue;
+        const text = entry.bias.value.trim();
+        const bias = text === '' ? 1 : Number(text);
+        if (!isFinite(bias) || bias < 0) {
+          return { ok: false, reason: `The bias for ${directory} must be a number of 0 or more` };
+        }
+        directories.push({ directory, bias });
+      }
+      return { ok: true, directories };
+    };
+
+    return { element, read, focus: focusLast };
+  };
+
+  /** Adds a deck to the editor and puts the cursor in its name; set by `renderDeckEditor`. */
+  let addDeckToEditor: (() => void) | null = null;
+
+  /**
+   * The decks: each with a name and its own directories. A deck keeps the id it
+   * was made with through any renaming, since that id is what its index and its
+   * queue are filed under.
+   */
+  const renderDeckEditor = (value: readonly DeckConfig[], parent: HTMLElement): void => {
+    const path = 'decks';
+    const row = makeRow(path, 'Decks', parent);
+    setClass(row, 'wide', true);
+    const list = create('div', 'options-deck-list');
+    row.appendChild(list);
+
+    interface DeckCard {
+      readonly id: string;
+      readonly name: HTMLInputElement;
+      readonly directories: ReturnType<typeof buildDirectoryList>;
+      readonly card: HTMLElement;
+      readonly remove: HTMLButtonElement;
+    }
+    const cards: DeckCard[] = [];
+
+    const collect = (): void => {
+      // The last deck cannot be deleted: there is always one to play from.
+      for (let index = 0; index < cards.length; index += 1) {
+        (cards[index] as DeckCard).remove.disabled = cards.length < 2;
+      }
+      const result: DeckConfig[] = [];
+      for (let index = 0; index < cards.length; index += 1) {
+        const card = cards[index] as DeckCard;
+        const name = card.name.value.trim();
+        if (name === '') {
+          markInvalid(path, 'Every deck needs a name');
+          return;
+        }
+        const read = card.directories.read();
+        if (!read.ok) {
+          markInvalid(path, `${name}: ${read.reason}`);
+          return;
+        }
+        result.push({ id: card.id, name, directories: read.directories });
+      }
+      record(path, result, value);
+    };
+
+    const newDeckId = (): string => {
+      for (let attempt = 0; ; attempt += 1) {
+        const id = `deck-${(Date.now() + attempt).toString(36)}`;
+        let taken = false;
+        for (let index = 0; index < cards.length; index += 1) {
+          if ((cards[index] as DeckCard).id === id) taken = true;
+        }
+        for (let index = 0; index < value.length; index += 1) {
+          if ((value[index] as DeckConfig).id === id) taken = true;
+        }
+        if (!taken) return id;
+      }
+    };
+
+    const addCard = (deck: DeckConfig): DeckCard => {
+      const card = create('div', 'options-deck');
+      const head = create('div', 'options-deck-head');
+      const name = create('input', 'options-input options-deck-name');
+      name.type = 'text';
+      name.placeholder = 'Deck name';
+      name.value = deck.name;
+      const remove = create('button', 'options-button options-small', 'Delete deck');
+      remove.type = 'button';
+      head.appendChild(create('span', 'options-directory-label', 'name'));
+      head.appendChild(name);
+      head.appendChild(remove);
+      card.appendChild(head);
+      const directories = buildDirectoryList(deck.directories, collect);
+      card.appendChild(directories.element);
+      list.appendChild(card);
+
+      const view: DeckCard = { id: deck.id, name, directories, card, remove };
+      name.addEventListener('input', collect);
+      remove.addEventListener('click', () => {
+        const at = cards.indexOf(view);
+        if (at !== -1) cards.splice(at, 1);
+        if (card.parentNode !== null) card.parentNode.removeChild(card);
+        collect();
+      });
+      cards.push(view);
+      return view;
+    };
+
+    for (let index = 0; index < value.length; index += 1) {
+      const deck = value[index];
+      if (deck !== undefined) addCard(deck);
+    }
+    for (let index = 0; index < cards.length; index += 1) {
+      (cards[index] as DeckCard).remove.disabled = cards.length < 2;
+    }
+
+    const addDeck = (): void => {
+      const view = addCard({ id: newDeckId(), name: `Deck ${cards.length + 1}`, directories: [] });
+      collect();
+      view.name.focus();
+      view.name.select();
+      // Centred, so the save bar along the bottom does not sit over it.
+      if (typeof view.card.scrollIntoView === 'function') {
+        view.card.scrollIntoView({ block: 'center' });
+      }
+    };
+    addDeckToEditor = addDeck;
+
+    const add = create('button', 'options-button options-small', 'Add deck');
+    add.type = 'button';
+    add.addEventListener('click', addDeck);
     row.appendChild(add);
+    row.appendChild(
+      create(
+        'div',
+        'options-hint',
+        'Deleting a deck also deletes the index and the videos prepared for it. The files in ' +
+          'its directories are not touched.',
+      ),
+    );
     appendHint(row, path);
   };
 
@@ -1025,6 +1304,7 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
 
   const renderSection = (key: string, heading: string, editable: EditableConfig): void => {
     const section = create('details', 'options-section');
+    sections[key] = section;
     if (OPEN_SECTIONS.indexOf(key) !== -1) section.open = true;
     const summary = create('summary', 'options-section-title', heading);
     section.appendChild(summary);
@@ -1032,8 +1312,8 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
     section.appendChild(body);
     form.appendChild(section);
 
-    if (key === 'directories') {
-      renderDirectories(editable.config.directories, body);
+    if (key === 'decks') {
+      renderDeckEditor(editable.config.decks, body);
       return;
     }
     if (key === 'seasonalDirectories') {
@@ -1068,6 +1348,8 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
     changes = {};
     invalid = {};
     rows = {};
+    sections = {};
+    addDeckToEditor = null;
     settingsNote.textContent =
       `Saved to ${editable.configFile}. Fields marked "restart" take effect the next time ` +
       'VideoJuke starts; everything else applies straight away.';
@@ -1103,7 +1385,29 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
     }
     loaded = fetched.value;
     renderForm(fetched.value);
+    if (newDeckWanted) startNewDeck();
   };
+
+  /**
+   * New deck, from the top of the panel: opens the decks in the settings below
+   * with a new one added, ready to be named and given its directories. It
+   * exists once the settings are saved, like any other change made there.
+   */
+  const startNewDeck = (): void => {
+    const addDeck = addDeckToEditor;
+    if (addDeck === null) {
+      // The settings are still being read; do it as soon as they are drawn.
+      newDeckWanted = true;
+      if (!loading) void reload();
+      return;
+    }
+    newDeckWanted = false;
+    const section = sections['decks'];
+    if (section !== undefined) section.open = true;
+    addDeck();
+  };
+
+  newDeckButton.addEventListener('click', startNewDeck);
 
   /** A refused save names the fields; each one is marked where it is drawn. */
   const markRejected = (issues: readonly ConfigIssue[]): void => {
@@ -1430,13 +1734,16 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
     },
 
     applyPipeline: (state) => {
-      pipeline = state;
+      pipeline = withChoice(state);
       renderSteps();
     },
 
     applyStatus: (next) => {
-      status = next;
-      pipeline = next.pipeline;
+      pipeline = withChoice(next.pipeline);
+      // The gauge is the selected deck's, so it follows a deck picked here too.
+      const selected = deckStatuses().filter((deck) => deck.id === pipeline.activeDeckId)[0];
+      status =
+        selected === undefined ? next : { ...next, preprocessedQueue: selected.preprocessedQueue };
       renderSteps();
     },
 

@@ -1,4 +1,4 @@
-import type { AppConfig } from '../types/config';
+import { findDeck, toLibraryConfig, type AppConfig, type LibraryConfig } from '../types/config';
 import { stableStringify } from '../util/objects';
 import { indexRelevantConfigFingerprint } from './hash';
 
@@ -23,7 +23,7 @@ export type ConfigChangeImpact = 'none' | 'requeue' | 'reindex';
  * settings in force, so a new fade length applies to the very next video.
  * Performance settings change how fast a transcode runs, not what it produces.
  */
-const queueRelevantFingerprint = (config: AppConfig): string =>
+const queueRelevantFingerprint = (config: LibraryConfig): string =>
   stableStringify({
     directories: config.directories,
     selection: config.selection,
@@ -31,10 +31,36 @@ const queueRelevantFingerprint = (config: AppConfig): string =>
     imageDisplayDuration: config.images.displayDuration,
   });
 
-export const classifyConfigChange = (previous: AppConfig, next: AppConfig): ConfigChangeImpact => {
+/** What a change costs one deck, given the settings as that deck sees them. */
+export const classifyLibraryChange = (
+  previous: LibraryConfig,
+  next: LibraryConfig,
+): ConfigChangeImpact => {
   if (indexRelevantConfigFingerprint(previous) !== indexRelevantConfigFingerprint(next)) {
     return 'reindex';
   }
   if (queueRelevantFingerprint(previous) !== queueRelevantFingerprint(next)) return 'requeue';
   return 'none';
+};
+
+/**
+ * What a change costs the library as a whole: the most any one deck has to do.
+ * A deck that is new has never been scanned, so it counts as a re-index; one
+ * that was removed or only renamed costs the decks that remain nothing.
+ */
+export const classifyConfigChange = (previous: AppConfig, next: AppConfig): ConfigChangeImpact => {
+  let strongest: ConfigChangeImpact = 'none';
+  for (let index = 0; index < next.decks.length; index += 1) {
+    const deck = next.decks[index];
+    if (deck === undefined) continue;
+    const before = findDeck(previous, deck.id);
+    if (before === null) return 'reindex';
+    const impact = classifyLibraryChange(
+      toLibraryConfig(previous, before),
+      toLibraryConfig(next, deck),
+    );
+    if (impact === 'reindex') return 'reindex';
+    if (impact === 'requeue') strongest = 'requeue';
+  }
+  return strongest;
 };

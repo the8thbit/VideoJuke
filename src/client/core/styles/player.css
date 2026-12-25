@@ -397,6 +397,56 @@ body {
   margin-bottom: 24px;
 }
 
+/* The deck videos are drawn from, and the way to make another. */
+.options-deckbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.options-deckbar-label {
+  font-weight: 600;
+  color: var(--vj-label);
+}
+
+.options-deckbar .options-deck-select {
+  flex: 1 1 240px;
+  max-width: 480px;
+}
+
+.options-button.options-stop {
+  margin-left: auto;
+  background: #b45309;
+}
+
+.options-button.options-stop:hover:not(:disabled) {
+  background: #92400e;
+}
+
+/* One deck in the settings: its name over its own directories. */
+.options-deck {
+  margin-bottom: 12px;
+  padding: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--vj-hairline);
+  border-radius: 8px;
+}
+
+.options-deck-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.options-deck-head .options-deck-name {
+  flex: 1 1 auto;
+  max-width: 360px;
+  font-weight: 600;
+}
+
 .options-steps {
   display: flex;
   gap: 16px;
@@ -498,6 +548,8 @@ body {
 }
 
 .options-message.hidden,
+.options-deckbar.hidden,
+.options-button.hidden,
 .options-issues.hidden {
   display: none;
 }

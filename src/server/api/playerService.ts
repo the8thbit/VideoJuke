@@ -68,12 +68,15 @@ export const createPlayerService = (
     setAutoPlay: async (enabled) => {
       session.setAutoPlay(enabled);
     },
+    setActiveDeck: async (deckId) => {
+      session.setActiveDeck(deckId);
+    },
 
     getEditableConfig: () => options.settings.editable(),
     saveConfig: (patch) => options.settings.save(patch),
     getRecentLog: async () => options.recentLog(),
 
-    takeNextVideo: async () => toPlayable(session.takeNextVideo()),
+    takeNextVideo: async (deckId) => toPlayable(session.takeNextVideo(deckId)),
     takePreviousVideo: async () => toPlayable(session.takePreviousVideo()),
     ensurePlayable: async (video) => toPlayable(await session.ensurePlayable(video)),
 
@@ -90,8 +93,8 @@ export const createPlayerService = (
       session.recordReturnToPrevious(video);
     },
 
-    syncPlaybackQueue: async (videos) => {
-      session.syncPlaybackQueue(videos);
+    syncPlaybackQueue: async (videos, deckId) => {
+      session.syncPlaybackQueue(videos, deckId);
     },
 
     toggleArchiveFlag: (video) => session.toggleArchiveFlag(video),

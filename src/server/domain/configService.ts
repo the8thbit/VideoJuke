@@ -3,7 +3,7 @@ import { DEFAULT_CONFIG } from '../../shared/config/defaults';
 import { normalizeConfig } from '../../shared/config/normalize';
 import { applyConfigPatch, isWithinPath, requiresRestart } from '../../shared/config/patch';
 import { createSerialTask, createStore } from '../../shared/state/store';
-import type { AppConfig, ConfigIssue } from '../../shared/types/config';
+import { allDirectoryPaths, type AppConfig, type ConfigIssue } from '../../shared/types/config';
 import type { Logger } from '../../shared/types/logging';
 import { attempt } from '../../shared/types/result';
 import type { ConfigPatch, ConfigSaveResult, EditableConfig } from '../../shared/types/settings';
@@ -173,7 +173,8 @@ export const createConfigService = async (deps: ConfigServiceDeps): Promise<Conf
     }
     const config = install(raw.value, raw.text);
     logger.info(
-      `configuration loaded: ${config.directories.length} directories, ` +
+      `configuration loaded: ${config.decks.length} deck${config.decks.length === 1 ? '' : 's'}, ` +
+        `${allDirectoryPaths(config).length} directories, ` +
         `${config.seasonalDirectories.length} seasonal directories`,
     );
     return config;

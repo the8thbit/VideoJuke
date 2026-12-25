@@ -93,6 +93,12 @@ export interface PlayerApi {
    */
   readonly setAutoQueue: (enabled: boolean) => Promise<void>;
   readonly setAutoPlay: (enabled: boolean) => Promise<void>;
+  /**
+   * Selects the deck videos are drawn from. Nothing playing is interrupted: the
+   * choice decides where the next video comes from, and which deck's queue the
+   * server builds first.
+   */
+  readonly setActiveDeck: (deckId: string) => Promise<void>;
 
   /** The settings as the options panel shows them. */
   readonly getEditableConfig: () => Promise<EditableConfig>;
@@ -101,8 +107,11 @@ export interface PlayerApi {
   /** Recent warnings and errors, for the log under the options panel. */
   readonly getRecentLog: () => Promise<readonly LogRecord[]>;
 
-  /** Takes the next transcoded video out of the server-side queue. */
-  readonly takeNextVideo: () => Promise<PlayableVideo | null>;
+  /**
+   * Takes the next transcoded video out of a deck's server-side queue: the
+   * named deck's, or the selected one's when none is named.
+   */
+  readonly takeNextVideo: (deckId?: string) => Promise<PlayableVideo | null>;
   /** Takes the most recently played video back out of history. */
   readonly takePreviousVideo: () => Promise<PlayableVideo | null>;
   /** Re-transcodes a video whose temp file has since been cleaned up. */
@@ -117,7 +126,10 @@ export interface PlayerApi {
    * Mirrors the client-side queue to the server so a restart can resume it.
    * Replaces the old trick of evaluating JavaScript inside the renderer.
    */
-  readonly syncPlaybackQueue: (videos: readonly PreprocessedVideo[]) => Promise<void>;
+  readonly syncPlaybackQueue: (
+    videos: readonly PreprocessedVideo[],
+    deckId?: string,
+  ) => Promise<void>;
 
   /**
    * Flags the video for archiving, or clears the flag if it already had one.
@@ -155,6 +167,7 @@ export const IPC_CHANNELS = {
   requeue: 'player:requeue',
   setAutoQueue: 'player:set-auto-queue',
   setAutoPlay: 'player:set-auto-play',
+  setActiveDeck: 'player:set-active-deck',
   getEditableConfig: 'player:get-editable-config',
   saveConfig: 'player:save-config',
   getRecentLog: 'player:get-recent-log',
@@ -189,6 +202,7 @@ export const HTTP_ROUTES = {
   requeue: '/api/pipeline/requeue',
   autoQueue: '/api/pipeline/auto-queue',
   autoPlay: '/api/pipeline/auto-play',
+  activeDeck: '/api/active-deck',
   /** GET reads the editable settings, POST saves a patch. */
   settings: '/api/settings',
   recentLog: '/api/log',
@@ -208,6 +222,9 @@ export const HTTP_ROUTES = {
   health: '/health',
   videoStream: '/videos',
 } as const;
+
+/** Query parameter naming the deck on {@link HTTP_ROUTES.nextVideo}. */
+export const DECK_PARAM = 'deck';
 
 /** Query parameter naming the temp file to stream from {@link HTTP_ROUTES.videoStream}. */
 export const VIDEO_STREAM_FILENAME_PARAM = 'filename';

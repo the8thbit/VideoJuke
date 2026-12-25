@@ -4,7 +4,7 @@ import type { Logger } from '../../shared/types/logging';
 import { IPC_CHANNELS, type IpcChannel, type ServerEvent } from '../../shared/types/protocol';
 import type { ConfigPatch } from '../../shared/types/settings';
 import type { PreprocessedVideo } from '../../shared/types/video';
-import { isPlainObject } from '../../shared/util/objects';
+import { isPlainObject, readProperty } from '../../shared/util/objects';
 import type { PlayerService } from '../api/playerService';
 import type { Session } from '../domain/session';
 import { decodeLeaderPublication } from '../domain/leaderPublication';
@@ -34,6 +34,10 @@ const readPatch = (payload: unknown): ConfigPatch => (isPlainObject(payload) ? p
 /** Whatever the renderer sends for a message, reduced to something printable. */
 const readErrorMessage = (payload: unknown): string =>
   typeof payload === 'string' && payload.trim() !== '' ? payload : 'unspecified renderer error';
+
+/** A deck id, or undefined for "the selected one". */
+const readDeckId = (payload: unknown): string | undefined =>
+  typeof payload === 'string' && payload !== '' ? payload : undefined;
 
 /**
  * Wires the renderer to the player service.
@@ -120,10 +124,17 @@ export const registerPlayerIpc = (options: PlayerIpcOptions): (() => void) => {
     [IPC_CHANNELS.requeue, () => service.requeue()],
     [IPC_CHANNELS.setAutoQueue, (payload) => service.setAutoQueue(payload === true)],
     [IPC_CHANNELS.setAutoPlay, (payload) => service.setAutoPlay(payload === true)],
+    [
+      IPC_CHANNELS.setActiveDeck,
+      async (payload) => {
+        const deckId = readDeckId(payload);
+        if (deckId !== undefined) await service.setActiveDeck(deckId);
+      },
+    ],
     [IPC_CHANNELS.getEditableConfig, () => service.getEditableConfig()],
     [IPC_CHANNELS.saveConfig, (payload) => service.saveConfig(readPatch(payload))],
     [IPC_CHANNELS.getRecentLog, () => service.getRecentLog()],
-    [IPC_CHANNELS.takeNextVideo, () => service.takeNextVideo()],
+    [IPC_CHANNELS.takeNextVideo, (payload) => service.takeNextVideo(readDeckId(payload))],
     [IPC_CHANNELS.takePreviousVideo, () => service.takePreviousVideo()],
     [IPC_CHANNELS.ensurePlayable, ensurePlayable],
     [IPC_CHANNELS.recordVideoEnded, recordVideoEnded],
@@ -141,7 +152,14 @@ export const registerPlayerIpc = (options: PlayerIpcOptions): (() => void) => {
     ],
     [
       IPC_CHANNELS.syncPlaybackQueue,
-      (payload) => service.syncPlaybackQueue(decodePreprocessedVideoList(payload, videoPaths)),
+      // `{ videos, deckId }`; a bare list is the selected deck's.
+      (payload) =>
+        Array.isArray(payload)
+          ? service.syncPlaybackQueue(decodePreprocessedVideoList(payload, videoPaths))
+          : service.syncPlaybackQueue(
+              decodePreprocessedVideoList(readProperty(payload, 'videos'), videoPaths),
+              readDeckId(readProperty(payload, 'deckId')),
+            ),
     ],
     [IPC_CHANNELS.toggleArchiveFlag, toggleArchiveFlag],
     [IPC_CHANNELS.toggleFavorite, toggleFavorite],

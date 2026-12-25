@@ -82,8 +82,12 @@ export const attachKeyboardControls = (options: {
     // `preventDefault` below.
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
-    const command = commandForKey(currentTable(), event.key);
-    if (command === null) return;
+    const bound = commandForKey(currentTable(), event.key);
+    if (bound === null) return;
+    // Shift is not otherwise told apart, so it is free to mean "the other way"
+    // for the one command that has a direction: the key that steps through the
+    // decks steps back through them with Shift held.
+    const command = bound === 'next-deck' && event.shiftKey ? 'previous-deck' : bound;
     if (isSuspended !== undefined && isSuspended() && !isPanelCommand(command)) return;
 
     // Only a bound key is swallowed, so the browser's own shortcuts still work.

@@ -20,12 +20,37 @@ export interface PlaybackQueueDeps {
   /** The page's own origin, or null in Electron where files are read directly. */
   readonly origin: string | null;
   readonly document: Document;
+  /**
+   * The deck this queue draws from. Left out, it draws from whichever deck is
+   * selected on the server, which is all a single queue ever needed.
+   */
+  readonly deckId?: string;
+  /**
+   * The decode check to use. Each deck has a queue of its own, and they share
+   * one check so that there is one hidden probe element between them and a kind
+   * of video is only ever tried once. Left out, the queue makes - and owns -
+   * its own.
+   */
+  readonly probe?: PlayabilityProbe;
+}
+
+/** Whether this device can decode a video, as far as a hidden element can tell. */
+export interface PlayabilityProbe {
+  readonly isPlayable: (video: PlayableVideo) => Promise<boolean>;
+  readonly cleanup: () => void;
 }
 
 export interface PlaybackQueue {
   /** Fills to the initialization threshold; false when nothing is playable. */
   readonly buildInitial: (onProgress?: (progress: QueueProgress) => void) => Promise<boolean>;
+  /** Tops the queue up. A fill already running is joined rather than doubled. */
   readonly fill: (target?: number) => Promise<void>;
+  /**
+   * Starts a fill if none is running and resolves as soon as there is a video
+   * to take, or once the fill has finished without finding one. Unlike waiting
+   * on `fill`, this does not hold the caller until the whole queue is built.
+   */
+  readonly waitForVideo: () => Promise<boolean>;
   readonly takeNext: () => QueuedVideo | null;
   /**
    * Puts a video at the front. One queued further back is moved forward rather
@@ -63,6 +88,9 @@ const MAX_BARREN_ATTEMPTS = 2;
 /** How far over capacity the queue may run before the tail is trimmed. */
 const OVER_CAPACITY_FRACTION = 0.2;
 
+/** How often `waitForVideo` looks at whether the fill has produced one. */
+const WAIT_POLL_MS = 50;
+
 const delay = (milliseconds: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(() => resolve(), milliseconds);
@@ -92,31 +120,19 @@ const containsPath = (videos: readonly QueuedVideo[], path: string): boolean => 
   return false;
 };
 
-/**
- * The client's own queue of videos to play, kept ahead of the player.
- *
- * The legacy version reached for `window.electronAPI` directly, built video
- * URLs itself, and published its contents by assigning a function to `window`
- * for the main process to evaluate. It talks to the injected `PlayerApi` now,
- * and the contents are handed over by {@link PlaybackQueue.snapshot}.
- */
-export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
-  const { api, config, logger, origin } = deps;
-  const root = deps.document;
+export interface PlayabilityProbeDeps {
+  readonly config: ClientConfig;
+  /** The page's own origin, or null in Electron where files are read directly. */
+  readonly origin: string | null;
+  readonly document: Document;
+}
 
-  const state = createStore<readonly QueuedVideo[]>([]);
-  // Fills come from four directions (startup, a dequeue, the monitor, the
-  // shell); only one may be talking to the server at a time.
-  const fillTask = createExclusiveTask();
-  // A function rather than a constant: `config` reads through to the latest
-  // settings, and the queue size is one of the things the options panel edits.
-  const capacity = (): number => config.video.playbackQueueSize;
-  /**
-   * Bumped by `truncate`. A fill that took a video from the server before the
-   * bump is holding one from the old batch, and must not append it after the
-   * truncation has made room for the new one.
-   */
-  let epoch = 0;
+/**
+ * The check that a video can be decoded here, with what it has learned so far.
+ */
+export const createPlayabilityProbe = (deps: PlayabilityProbeDeps): PlayabilityProbe => {
+  const { config, origin } = deps;
+  const root = deps.document;
 
   let probeElement: HTMLVideoElement | null = null;
   /**
@@ -133,11 +149,7 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
    * one broken file says nothing about the next.
    */
   const decodable: { [decodeClass: string]: true } = {};
-  let pendingFill: ReturnType<typeof setTimeout> | null = null;
-  let monitorTimer: ReturnType<typeof setInterval> | null = null;
   let disposed = false;
-
-  const size = (): number => state.get().length;
 
   /**
    * One hidden element for every probe. Creating one per video left a decoder
@@ -211,14 +223,74 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
       }, config.timeouts.videoTestTimeout);
     });
 
-  /** `probe`, skipped for a kind of video this device has already decoded. */
-  const isPlayable = async (video: PlayableVideo): Promise<boolean> => {
-    const decodeClass = decodeClassOf(video);
-    if (decodeClass !== null && decodable[decodeClass] === true) return true;
-    const playable = await probe(video);
-    if (playable && decodeClass !== null) decodable[decodeClass] = true;
-    return playable;
+  // One probe at a time: there is a single element, and a second video loaded
+  // into it would cut the first one's verdict short.
+  let last: Promise<unknown> = Promise.resolve();
+
+  return {
+    /** `probe`, skipped for a kind of video this device has already decoded. */
+    isPlayable: (video) => {
+      const run = last.then(async (): Promise<boolean> => {
+        const decodeClass = decodeClassOf(video);
+        if (decodeClass !== null && decodable[decodeClass] === true) return true;
+        const playable = await probe(video);
+        if (playable && decodeClass !== null) decodable[decodeClass] = true;
+        return playable;
+      });
+      last = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
+
+    cleanup: () => {
+      if (disposed) return;
+      disposed = true;
+      if (probeElement === null) return;
+      probeElement.pause();
+      probeElement.removeAttribute('src');
+      probeElement.load();
+      if (probeElement.parentNode !== null) probeElement.parentNode.removeChild(probeElement);
+      probeElement = null;
+    },
   };
+};
+
+/**
+ * The client's own queue of videos to play, kept ahead of the player.
+ *
+ * The legacy version reached for `window.electronAPI` directly, built video
+ * URLs itself, and published its contents by assigning a function to `window`
+ * for the main process to evaluate. It talks to the injected `PlayerApi` now,
+ * and the contents are handed over by {@link PlaybackQueue.snapshot}.
+ */
+export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
+  const { api, config, logger } = deps;
+
+  const state = createStore<readonly QueuedVideo[]>([]);
+  // Fills come from four directions (startup, a dequeue, the monitor, the
+  // shell); only one may be talking to the server at a time.
+  const fillTask = createExclusiveTask();
+  // A function rather than a constant: `config` reads through to the latest
+  // settings, and the queue size is one of the things the options panel edits.
+  const capacity = (): number => config.video.playbackQueueSize;
+  /**
+   * Bumped by `truncate`. A fill that took a video from the server before the
+   * bump is holding one from the old batch, and must not append it after the
+   * truncation has made room for the new one.
+   */
+  let epoch = 0;
+
+  // Shared with the other decks' queues when one was handed in; otherwise this
+  // queue's own, and its to clean up.
+  const ownProbe = deps.probe === undefined ? createPlayabilityProbe(deps) : null;
+  const playability = deps.probe ?? (ownProbe as PlayabilityProbe);
+  let pendingFill: ReturnType<typeof setTimeout> | null = null;
+  let monitorTimer: ReturnType<typeof setInterval> | null = null;
+  let disposed = false;
+
+  const size = (): number => state.get().length;
 
   const fillTo = async (
     target: number,
@@ -233,7 +305,7 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
       if (onProgress !== null) onProgress({ current: size(), target });
 
       const takenIn = epoch;
-      const taken = await attemptAsync(() => api.takeNextVideo());
+      const taken = await attemptAsync(() => api.takeNextVideo(deps.deckId));
       if (!taken.ok) {
         logger.warn(`could not take a video from the server - ${taken.error.message}`);
         return;
@@ -265,7 +337,7 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
       }
       consecutiveDuplicates = 0;
 
-      if (!(await isPlayable(video))) {
+      if (!(await playability.isPlayable(video))) {
         consecutiveUnplayable += 1;
         logger.debug(`dropping unplayable video: ${video.filename}`);
         await attemptAsync(() => api.recordVideoError(`unplayable video: ${video.filename}`));
@@ -287,6 +359,7 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
       const queued: QueuedVideo = {
         video: withCrossfadeTiming(video, toCrossfadeSettings(config)),
         origin: 'queue',
+        ...(deps.deckId === undefined ? {} : { deckId: deps.deckId }),
       };
       state.update((previous) => previous.concat([queued]));
       logger.debug(`queued ${video.filename} (${size()}/${target})`);
@@ -295,8 +368,32 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
     if (onProgress !== null) onProgress({ current: size(), target });
   };
 
-  const fill = async (target?: number): Promise<void> => {
-    await fillTask.runExclusive(() => fillTo(target ?? capacity(), null));
+  /** The fill in flight, so a second request for one joins it. */
+  let inFlight: Promise<void> | null = null;
+
+  const fill = (target?: number): Promise<void> => {
+    if (inFlight !== null) return inFlight;
+    const run = fillTask
+      .runExclusive(() => fillTo(target ?? capacity(), null))
+      .then((): void => undefined);
+    inFlight = run;
+    const forget = (): void => {
+      if (inFlight === run) inFlight = null;
+    };
+    run.then(forget, forget);
+    return run;
+  };
+
+  const waitForVideo = async (): Promise<boolean> => {
+    let finished = false;
+    const finish = (): void => {
+      finished = true;
+    };
+    fill().then(finish, finish);
+    while (size() === 0 && !finished && !disposed) {
+      await delay(WAIT_POLL_MS);
+    }
+    return size() > 0;
   };
 
   const scheduleFill = (delayMs: number): void => {
@@ -357,6 +454,7 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
     },
 
     fill,
+    waitForVideo,
 
     takeNext: () => {
       const current = state.get();
@@ -428,13 +526,7 @@ export const createPlaybackQueue = (deps: PlaybackQueueDeps): PlaybackQueue => {
         pendingFill = null;
       }
 
-      if (probeElement !== null) {
-        probeElement.pause();
-        probeElement.removeAttribute('src');
-        probeElement.load();
-        if (probeElement.parentNode !== null) probeElement.parentNode.removeChild(probeElement);
-        probeElement = null;
-      }
+      if (ownProbe !== null) ownProbe.cleanup();
 
       logger.debug('playback queue stopped');
     },

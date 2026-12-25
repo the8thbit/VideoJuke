@@ -10,9 +10,10 @@ import type { AppConfig } from '../types/config';
  * is how the previous implementation crashed on a fresh install.
  */
 export const DEFAULT_CONFIG: AppConfig = {
-  // Deliberately empty: an invented sample path pretends to be a working
-  // install and hides the real problem. Startup reports the empty list instead.
-  directories: [],
+  // One deck with no directories. Deliberately empty: an invented sample path
+  // pretends to be a working install and hides the real problem. Startup
+  // reports the empty list instead.
+  decks: [{ id: 'main', name: 'Main', directories: [] }],
   seasonalDirectories: [],
   selection: {
     scaleBiasByDirectorySize: true,
@@ -27,6 +28,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     autoQueueAfterIndex: false,
     autoPlayAfterQueue: false,
     restoreOnLaunch: true,
+    waitForAllDecks: false,
   },
   network: {
     server: {
@@ -213,6 +215,9 @@ export const DEFAULT_CONFIG: AppConfig = {
       toggleDebug: ['Q'],
       toggleControls: ['?', '/'],
       toggleOptions: ['O'],
+      nextDeck: ['D'],
+      previousDeck: [],
+      returnToMenu: ['Backspace'],
       exit: ['Escape'],
     },
     gamepad: {
@@ -236,6 +241,9 @@ export const DEFAULT_CONFIG: AppConfig = {
       toggleDebug: [],
       toggleControls: ['View'],
       toggleOptions: ['Menu'],
+      nextDeck: ['RightStickRight'],
+      previousDeck: ['RightStickLeft'],
+      returnToMenu: [],
       exit: [],
     },
   },

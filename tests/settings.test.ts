@@ -99,13 +99,23 @@ describe('applyConfigPatch', () => {
     const { value } = applyConfigPatch(
       {},
       {
-        directories: [
-          { directory: '/plain', bias: 1 },
-          { directory: '/biased', bias: 2 },
+        decks: [
+          {
+            id: 'main',
+            name: 'Main',
+            directories: [
+              { directory: '/plain', bias: 1 },
+              { directory: '/biased', bias: 2 },
+            ],
+          },
         ],
       },
     );
-    assert.deepEqual(value, { directories: ['/plain', { directory: '/biased', bias: 2 }] });
+    assert.deepEqual(value, {
+      decks: [
+        { id: 'main', name: 'Main', directories: ['/plain', { directory: '/biased', bias: 2 }] },
+      ],
+    });
   });
 
   it('never writes the access token, and ignores fields that are not settings', () => {
@@ -148,6 +158,7 @@ const paths = {
   videoIndexFile: 'C:/videojuke/cache/video-index.json',
   queueStateFile: 'C:/videojuke/cache/queue-state.json',
   historyFile: 'C:/videojuke/cache/persisted-history.json',
+  activeDeckFile: 'C:/videojuke/cache/active-deck.json',
   archiveFlagsFile: 'C:/videojuke/flagged_for_archive.json',
   favoritesFile: 'C:/vj/favorites.json',
 };
@@ -206,15 +217,18 @@ describe('saving settings', () => {
     });
     const before = service.revision();
 
-    const result = await service.save({ directories: [{ directory: '/videos', bias: 3 }] });
+    const decks = [{ id: 'main', name: 'Main', directories: [{ directory: '/videos', bias: 3 }] }];
+    const result = await service.save({ decks });
 
     assert.equal(result.ok, true);
     assert.equal(result.ok && result.impact, 'requeue');
-    assert.equal(service.current().directories[0]?.bias, 3);
+    assert.equal(service.current().decks[0]?.directories[0]?.bias, 3);
     assert.equal(heard.length, 1);
     assert.ok(service.revision() > before);
     const written = JSON.parse(files.get(CONFIG_FILE) ?? '') as Record<string, unknown>;
-    assert.deepEqual(written['directories'], [{ directory: '/videos', bias: 3 }]);
+    assert.deepEqual(written['decks'], decks);
+    // The old top-level list is gone, or the file would say two things at once.
+    assert.equal(written['directories'], undefined);
     // The token was in the file and stays there, untouched by the save.
     assert.deepEqual(written['network'], { server: { authToken: 'secret' } });
   });

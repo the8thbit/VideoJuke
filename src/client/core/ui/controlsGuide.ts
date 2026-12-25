@@ -29,6 +29,8 @@ const GUIDE: readonly { readonly heading: string; readonly rows: readonly (reado
   {
     heading: 'Library',
     rows: [
+      ['nextDeck', 'Next deck (previous with Shift)'],
+      ['previousDeck', 'Previous deck'],
       ['toggleFavorite', 'Add to or remove from favorites'],
       ['toggleArchive', 'Flag for archive'],
     ],
@@ -43,7 +45,13 @@ const GUIDE: readonly { readonly heading: string; readonly rows: readonly (reado
       ['toggleControls', 'Toggle this list'],
     ],
   },
-  { heading: 'Application', rows: [['exit', 'Quit']] },
+  {
+    heading: 'Application',
+    rows: [
+      ['returnToMenu', 'Stop and return to the menu'],
+      ['exit', 'Quit'],
+    ],
+  },
 ];
 
 /**

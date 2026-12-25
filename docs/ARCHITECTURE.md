@@ -95,11 +95,50 @@ at startup, which the panel marks.
 when the index is stale, or when the length bias needs lengths it has not
 measured.
 
+## Decks
+
+A deck is a named library: directories with their biases, an index, a queue of
+transcodes and the file that queue is saved in. `AppConfig.decks` is never
+empty; a config file from before decks, with a top-level `directories` list, is
+read as one deck with the id `main`.
+
+The index, the queue and the saved state are the modules a single library
+always used, one set per deck. Each is handed a `LibraryConfig` - the shared
+settings plus that deck's `directories` - and `deckPaths`, the app's paths with
+that deck's two files, so none of them knows other decks exist. The `main` deck
+keeps the unadorned file names, which is what keeps an upgrade from re-scanning
+or re-transcoding anything. The preprocessor, history, favorites, archive flags
+and the temp directory are shared: the preprocessor's limit on parallel
+transcodes holds across decks, and a path is acceptable if it is inside any
+deck's directories.
+
+One deck is selected (`PipelineState.activeDeckId`), on the server so every
+screen agrees, and saved in `cache/active-deck.json`. `PipelineState.index` and
+`.queue` are the selected deck's phases; `decks` carries every deck's.
+
+**One builder fills every queue** (`session.ts`, `nextBuildJob`), because the
+order is the point: the selected deck's first videos, then the rest of its
+queue, then the other decks' first videos, then their remainders. Background
+work is handed out `parallelTranscodes` videos at a time and the order is
+decided afresh between steps, so a video taken from the selected deck, or a
+different deck being selected, is answered at the next step rather than after
+someone else's whole queue. The queue step no longer fills anything itself: it
+restores the saved state, asks the builder, and waits for the selected deck.
+
+`readyToPlay` is the selected deck's queue step being done, and every other
+deck's too when `startup.waitForAllDecks` is on.
+
+A client keeps a playback queue per deck it has played from, made on first use
+and drawing with `takeNextVideo(deckId)`. Selecting a deck changes which queue
+the next video is taken from and nothing else, so the video on screen and a
+crossfade under way are untouched. A deck with nothing ready yet falls back to
+whatever another deck has queued, rather than freezing the picture.
+
 ## Startup pipeline
 
 The server indexes nothing until asked. `server/domain/session.ts` holds two
-steps, `index` and `queue`, each idle, running, done or failed, and publishes
-them as `PipelineState` (the `pipeline` WebSocket event, and `/api/status`).
+steps per deck, `index` and `queue`, each idle, running, done or failed, and
+publishes the selected deck's as `PipelineState` (the `pipeline` WebSocket event, and `/api/status`).
 The queue step is done once `min(3, preprocessedQueueSize)` videos are ready;
 it keeps filling in the background after that.
 

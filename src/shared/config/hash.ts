@@ -1,9 +1,9 @@
-import { directoryPaths, type AppConfig } from '../types/config';
+import { directoryPaths, type LibraryConfig } from '../types/config';
 import { stableStringify } from '../util/objects';
 
 /**
- * A stable encoding of exactly the settings that decide what the video index
- * contains. Anything else - queue sizes, audio tuning, UI timings - can change
+ * A stable encoding of exactly the settings that decide what one deck's video
+ * index contains. Anything else - queue sizes, audio tuning, UI timings - can change
  * without invalidating a scan, so it is deliberately left out: including it
  * would throw away a perfectly good index every time a timeout is tweaked.
  *
@@ -21,7 +21,7 @@ import { stableStringify } from '../util/objects';
  * transcode the user had waited for - to answer a change that could not have
  * affected a single entry.
  */
-export const indexRelevantConfigFingerprint = (config: AppConfig): string =>
+export const indexRelevantConfigFingerprint = (config: LibraryConfig): string =>
   stableStringify({
     directories: directoryPaths(config),
     seasonalDirectories: config.seasonalDirectories.map((entry) => ({
@@ -43,6 +43,6 @@ export const indexRelevantConfigFingerprint = (config: AppConfig): string =>
  * platform-neutral: the server passes an md5 from node:crypto.
  */
 export const computeConfigHash = (
-  config: AppConfig,
+  config: LibraryConfig,
   digest: (input: string) => string,
 ): string => digest(indexRelevantConfigFingerprint(config));

@@ -9,9 +9,9 @@ import type { IsoTimestamp } from '../../shared/types/brand';
 import { asIsoTimestamp, asSourceVideoPath } from '../../shared/types/brand';
 import {
   directoryPaths,
-  type AppConfig,
   type DirectoryConfig,
   type LengthBiasConfig,
+  type LibraryConfig,
 } from '../../shared/types/config';
 import type { Logger } from '../../shared/types/logging';
 import { ok, type Result } from '../../shared/types/result';
@@ -82,8 +82,11 @@ export interface VideoIndexDeps {
   readonly logger: Logger;
   readonly random: RandomSource;
   readonly digest: (input: string) => string;
-  /** Read on demand so a config reload is picked up without rewiring. */
-  readonly config: () => AppConfig;
+  /**
+   * The settings as this index's deck sees them. Read on demand so a config
+   * reload is picked up without rewiring.
+   */
+  readonly config: () => LibraryConfig;
   /** Applied to the cache file, which is untrusted input like any other. */
   readonly videoPaths: VideoPathGuard;
   /** Source paths of the viewer's favorites. Omitted, there are none. */

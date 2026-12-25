@@ -184,6 +184,7 @@ describe('ensureAuthToken', () => {
     videoIndexFile: 'C:/vj/cache/video-index.json',
     queueStateFile: 'C:/vj/cache/queue-state.json',
     historyFile: 'C:/vj/cache/persisted-history.json',
+    activeDeckFile: 'C:/vj/cache/active-deck.json',
     archiveFlagsFile: 'C:/vj/flagged_for_archive.json',
     favoritesFile: 'C:/vj/favorites.json',
   };

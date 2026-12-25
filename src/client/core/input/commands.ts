@@ -34,6 +34,9 @@ export type PlayerCommand =
   | 'stop'
   | 'show-settings'
   | 'toggle-options'
+  | 'next-deck'
+  | 'previous-deck'
+  | 'return-to-menu'
   | 'exit';
 
 /** Accepts a command from any input source. */
@@ -75,5 +78,8 @@ export const ACTION_COMMANDS: Readonly<Record<ControlAction, PlayerCommand>> = {
   toggleDebug: 'toggle-debug',
   toggleControls: 'toggle-controls',
   toggleOptions: 'toggle-options',
+  nextDeck: 'next-deck',
+  previousDeck: 'previous-deck',
+  returnToMenu: 'return-to-menu',
   exit: 'exit',
 };

@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { computeConfigHash } from '../src/shared/config/hash';
 import { normalizeConfig } from '../src/shared/config/normalize';
 import { createFixedClock } from '../src/shared/time/clock';
-import type { AppConfig } from '../src/shared/types/config';
+import { mainLibrary, type AppConfig } from '../src/shared/types/config';
 import { ok, type Result } from '../src/shared/types/result';
 import {
   TEMP_FILE_MAX_AGE_MS,
@@ -35,6 +35,7 @@ const paths = {
   videoIndexFile: `${CACHE}/video-index.json`,
   queueStateFile: `${CACHE}/queue-state.json`,
   historyFile: `${CACHE}/persisted-history.json`,
+  activeDeckFile: `${CACHE}/active-deck.json`,
   archiveFlagsFile: 'C:/videojuke/flagged_for_archive.json',
   favoritesFile: 'C:/vj/favorites.json',
 };
@@ -77,7 +78,7 @@ const sweepAt = async (
     paths,
     clock: createFixedClock(nowMs),
     logger: silentLogger,
-    config: () => config,
+    config: () => mainLibrary(config),
     digest: (input) => `len:${input.length}`,
     videoPaths: createVideoPathGuard({ tempDirectory: TEMP, config: () => config }),
   });
@@ -199,7 +200,7 @@ describe('restoring a saved queue when the library is not mounted yet', () => {
 
   const savedState = () => ({
     savedAt: '2026-01-01T00:00:00.000Z',
-    fingerprint: computeConfigHash(config, digest),
+    fingerprint: computeConfigHash(mainLibrary(config), digest),
     queued: [
       {
         originalPath: 'Z:/videos/a.mp4',
@@ -223,7 +224,7 @@ describe('restoring a saved queue when the library is not mounted yet', () => {
       paths,
       clock: createFixedClock(0),
       logger: silentLogger,
-      config: () => config,
+      config: () => mainLibrary(config),
       digest,
       videoPaths: createVideoPathGuard({ tempDirectory: TEMP, config: () => config }),
     });

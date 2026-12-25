@@ -41,6 +41,11 @@ export interface SettingsUpdateState {
  * whether it follows the queue automatically is shared, so every screen agrees.
  */
 export interface PipelineState {
+  /**
+   * The selected deck's two steps. While an index run is going through the
+   * other decks, `index` reports that run instead, so the step reads as running
+   * until every deck has been scanned.
+   */
   readonly index: PhaseState;
   readonly queue: PhaseState;
   /** Start the queue as soon as indexing completes. */
@@ -49,6 +54,38 @@ export interface PipelineState {
   readonly autoPlay: boolean;
   /** A settings change being applied in the background, or null. */
   readonly update: SettingsUpdateState | null;
+  /** Every deck, in the order the settings list them. */
+  readonly decks: readonly DeckStatus[];
+  /** The deck videos are drawn from; shared, so every screen agrees. */
+  readonly activeDeckId: string;
+  /**
+   * Whether there is enough prepared to press Play: the selected deck's queue
+   * step is done, and so is every other deck's when `startup.waitForAllDecks`
+   * asks for that.
+   */
+  readonly readyToPlay: boolean;
+  /** Decks Play is still waiting for, by name; empty unless it is waiting. */
+  readonly waitingForDecks: readonly string[];
+}
+
+export interface QueueGauge {
+  readonly current: number;
+  readonly target: number;
+}
+
+/** Where one deck stands: its own two steps, and what it holds. */
+export interface DeckStatus {
+  readonly id: string;
+  readonly name: string;
+  readonly index: PhaseState;
+  readonly queue: PhaseState;
+  readonly totalVideos: number;
+  readonly preprocessedQueue: QueueGauge;
+  /**
+   * Bumped each time a settings change swaps a fresh batch into this deck's
+   * queue. A client that sees it move drops what it queued from the old batch.
+   */
+  readonly queueGeneration: number;
 }
 
 export const IDLE_PHASE: PhaseState = {
@@ -64,6 +101,10 @@ export const INITIAL_PIPELINE_STATE: PipelineState = {
   autoQueue: false,
   autoPlay: false,
   update: null,
+  decks: [],
+  activeDeckId: '',
+  readyToPlay: false,
+  waitingForDecks: [],
 };
 
 /** Counters describing what happened since the process started. */
@@ -89,22 +130,14 @@ export const EMPTY_SESSION_STATS: SessionStats = {
   videosReturnedToPrevious: 0,
 };
 
-export interface QueueGauge {
-  readonly current: number;
-  readonly target: number;
-}
-
 /** The small status payload clients poll while they wait to start. */
 export interface ServiceStatus {
   readonly pipeline: PipelineState;
+  /** The selected deck's queue. */
   readonly preprocessedQueue: QueueGauge;
   readonly isPreprocessing: boolean;
   readonly totalVideos: number;
-  /**
-   * Bumped each time a settings change swaps a fresh batch into the queue. A
-   * client that sees it move keeps its next two videos and drops the rest,
-   * which were chosen and transcoded under the old settings.
-   */
+  /** The selected deck's batch number; each deck's own is in `pipeline.decks`. */
   readonly queueGeneration: number;
   /** Bumped on every configuration reload, so a client knows to fetch it again. */
   readonly configRevision: number;

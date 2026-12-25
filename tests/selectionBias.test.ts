@@ -356,7 +356,7 @@ describe('selection settings', () => {
     const { config, issues } = normalizeConfig({
       directories: ['/plain', { directory: '/biased', bias: 2.3 }],
     });
-    assert.deepEqual(config.directories, [
+    assert.deepEqual(config.decks[0]?.directories, [
       { directory: '/plain', bias: 1 },
       { directory: '/biased', bias: 2.3 },
     ]);
@@ -367,7 +367,7 @@ describe('selection settings', () => {
     const { config, issues } = normalizeConfig({
       directories: [{ directory: '/negative', bias: -1 }],
     });
-    assert.equal(config.directories[0]?.bias, 0);
+    assert.equal(config.decks[0]?.directories[0]?.bias, 0);
     assert.equal(issues.length, 1);
   });
 
@@ -393,6 +393,7 @@ describe('selection settings', () => {
       autoQueueAfterIndex: false,
       autoPlayAfterQueue: false,
       restoreOnLaunch: true,
+      waitForAllDecks: false,
     });
   });
 

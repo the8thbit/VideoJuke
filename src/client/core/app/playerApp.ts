@@ -9,7 +9,7 @@ import type {
   Unsubscribe,
 } from '../../../shared/types/protocol';
 import { attemptAsync, err, ok, type Result } from '../../../shared/types/result';
-import type { PipelineState, ServiceStatus } from '../../../shared/types/status';
+import type { DeckStatus, PipelineState, ServiceStatus } from '../../../shared/types/status';
 import type { PreprocessedVideo, QueuedVideo } from '../../../shared/types/video';
 import { roundTo } from '../../../shared/util/numbers';
 import type { PlayerElements } from '../dom/elements';
@@ -21,7 +21,12 @@ import {
   type VideoPlayerEvents,
 } from '../player/videoPlayer';
 import { createVideoStage } from '../player/videoStage';
-import { createPlaybackQueue, type PlaybackQueue } from '../queue/playbackQueue';
+import {
+  createPlaybackQueue,
+  createPlayabilityProbe,
+  type PlayabilityProbe,
+  type PlaybackQueue,
+} from '../queue/playbackQueue';
 import { createConnectionIndicator, type ConnectionState } from '../ui/connectionIndicator';
 import { createDebugPanel, type DebugPanel, type DebugSnapshot } from '../ui/debugPanel';
 import { createLoadingScreen, type LoadingScreen } from '../ui/loadingScreen';
@@ -146,10 +151,33 @@ interface Session {
   readonly loadingScreen: LoadingScreen;
   readonly overlays: Overlays;
   readonly debugPanel: DebugPanel;
-  readonly player: VideoPlayer;
-  readonly queue: PlaybackQueue;
+  /**
+   * Replaced when playback is stopped back to the start screen: a player that
+   * has been torn down stays down, so the next Play starts on a fresh one.
+   */
+  player: VideoPlayer;
+  readonly makePlayer: () => VideoPlayer;
+  /**
+   * This screen's own queue for each deck it has played from, by deck id. A
+   * deck's queue is made the first time it is drawn from, and kept when another
+   * deck is selected, so coming back to it carries on where it left off.
+   */
+  readonly queues: { [deckId: string]: PlaybackQueue };
+  readonly makeQueue: (deckId: string) => PlaybackQueue;
+  /** One decode check for every deck's queue. */
+  readonly probe: PlayabilityProbe;
   readonly panel: OptionsPanel;
 }
+
+/**
+ * How long a deck chosen on this screen is believed over what the server says.
+ * A status read that was already on its way when the choice was sent still
+ * names the old deck, and acting on it would flick the selection back.
+ */
+const DECK_CHOICE_GRACE_MS = 5000;
+
+/** The key a queue is kept under when the server names no decks at all. */
+const DEFAULT_DECK_KEY = '';
 
 interface AppState {
   readonly playing: QueuedVideo | null;
@@ -257,9 +285,15 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
    * the one after, for as long as the screen was left open.
    */
   let autoPlaySuppressed = false;
-  /** The server's queue batch and settings revision as last seen. */
-  let lastGeneration: number | null = null;
+  /** Each deck's queue batch, and the settings revision, as last seen. */
+  let lastGenerations: { [deckId: string]: number } = {};
   let lastRevision: number | null = null;
+  /** The decks as the server last listed them, and the one videos come from. */
+  let deckList: readonly DeckStatus[] = [];
+  let activeDeckId: string | null = null;
+  /** A deck chosen here that the server has not confirmed yet; see the grace. */
+  let chosenDeckId: string | null = null;
+  let chosenDeckUntil = 0;
   /** Consecutive recoveries with nothing to show for them; drives the backoff. */
   let recoveryAttempts = 0;
 
@@ -305,8 +339,8 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
     state.update((previous) => (previous.settled ? previous : { ...previous, settled: true }));
   };
 
-  const mirrorQueue = (videos: readonly PreprocessedVideo[]): void => {
-    void attemptAsync(() => api.syncPlaybackQueue(videos)).then((synced) => {
+  const mirrorQueue = (videos: readonly PreprocessedVideo[], deckId?: string): void => {
+    void attemptAsync(() => api.syncPlaybackQueue(videos, deckId)).then((synced) => {
       // A mirror exists so a restart can resume; failing to write one costs
       // nothing that is happening now.
       if (!synced.ok) logger.debug(`could not mirror the playback queue - ${synced.error.message}`);
@@ -320,10 +354,79 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
    * ends, so without the head the file being decoded belongs to no protected
    * set at all and a sweep can delete it out from under the player.
    */
-  const toMirroredQueue = (current: Session): readonly PreprocessedVideo[] => {
-    const pending = current.queue.snapshot();
-    const playing = state.get().playing;
-    return playing === null ? pending : [playing.video, ...pending];
+  const mirrorQueues = (current: Session, includePlaying = true): void => {
+    // A follower has no queue of its own and must not overwrite the leader's.
+    if (isFollower) return;
+    const playing = includePlaying ? state.get().playing : null;
+    const activeKey = activeDeckKey();
+
+    // Every deck the server lists, not only the ones queued from here: a deck
+    // this screen holds nothing for is mirrored as empty, so the server does
+    // not go on protecting what an earlier session had queued for it.
+    const keys: string[] = [];
+    for (let index = 0; index < deckList.length; index += 1) {
+      const deck = deckList[index];
+      if (deck !== undefined) keys.push(deck.id);
+    }
+    const held = Object.keys(current.queues);
+    for (let index = 0; index < held.length; index += 1) {
+      const key = held[index] as string;
+      if (keys.indexOf(key) === -1) keys.push(key);
+    }
+
+    // The video on screen goes with the deck it was drawn from, so a restart
+    // puts it back where it belongs.
+    const playingKey =
+      playing === null
+        ? null
+        : playing.deckId !== undefined && keys.indexOf(playing.deckId) !== -1
+          ? playing.deckId
+          : activeKey;
+
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index] as string;
+      const queue = current.queues[key];
+      const pending = queue === undefined ? [] : queue.snapshot();
+      const videos =
+        playing !== null && playingKey === key ? [playing.video, ...pending] : pending;
+      mirrorQueue(videos, key === DEFAULT_DECK_KEY ? undefined : key);
+    }
+  };
+
+  /** The key of the selected deck's queue. */
+  const activeDeckKey = (): string => (activeDeckId === null ? DEFAULT_DECK_KEY : activeDeckId);
+
+  /** The selected deck's queue, made on first use. */
+  const activeQueue = (current: Session): PlaybackQueue => {
+    const key = activeDeckKey();
+    const existing = current.queues[key];
+    if (existing !== undefined) return existing;
+    const created = current.makeQueue(key);
+    current.queues[key] = created;
+    return created;
+  };
+
+  /**
+   * The next video from a deck other than the selected one, for when the
+   * selected deck has nothing ready yet - it was only just chosen, and the
+   * server is still preparing its first videos. Carrying on with what is
+   * already queued beats a frozen frame; the selected deck takes over as soon
+   * as it has a video to give.
+   */
+  const takeFromAnotherDeck = (current: Session): QueuedVideo | null => {
+    const activeKey = activeDeckKey();
+    const keys = Object.keys(current.queues);
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index] as string;
+      if (key === activeKey) continue;
+      const queue = current.queues[key];
+      const video = queue === undefined ? null : queue.takeNext();
+      if (video !== null) {
+        logger.debug(`the selected deck has nothing ready; playing ${video.video.filename} meanwhile`);
+        return video;
+      }
+    }
+    return null;
   };
 
   /**
@@ -341,10 +444,11 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
     if (!recorded.ok) logger.warn(`could not report ${name} as played - ${recorded.error.message}`);
   };
 
-  const toDebugSnapshot = (player: VideoPlayer, queue: PlaybackQueue): DebugSnapshot => {
-    const snapshot = player.snapshot();
+  const toDebugSnapshot = (current: Session): DebugSnapshot => {
+    const snapshot = current.player.snapshot();
+    const queue = current.queues[activeDeckKey()];
     return {
-      playbackQueueSize: queue.size(),
+      playbackQueueSize: queue === undefined ? 0 : queue.size(),
       currentVideoName: snapshot.current === null ? '' : snapshot.current.video.filename,
       speed: snapshot.speed,
       paused: snapshot.paused,
@@ -379,14 +483,18 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
     // retried as the first one: the loading screen and the gesture prompt are
     // still up, and only an `isFirst` start takes them down.
     const isFirst = state.get().playing === null;
-    const played = await current.player.play(video, { manual, isFirst });
+    const player = current.player;
+    const played = await player.play(video, { manual, isFirst });
     if (played.ok) return;
+    // Playback was stopped back to the start screen while this was loading;
+    // the player it was loading into is gone, and that is not a failure.
+    if (current.player !== player) return;
 
     if (isTransitionBusyError(played.error)) {
       // Refused, not failed: the transition already running will finish on its
       // own. The video has to go back or it is dropped without ever playing.
       logger.debug(`deferring ${video.video.filename}: a transition is already running`);
-      current.queue.pushFront(video);
+      activeQueue(current).pushFront(video);
       // And the attempt has to be re-armed. This is the only exit from `advance`
       // that leaves the queue where it was, so a recovery that lands on a busy
       // guard used to end the chain here: if the transition it deferred to then
@@ -424,17 +532,19 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
    * recursing, which is what made the legacy clients spin on an empty server.
    */
   const advance = async (current: Session, manual = false): Promise<void> => {
-    const next = current.queue.takeNext();
+    const next = activeQueue(current).takeNext();
     if (next !== null) {
       await playVideo(current, next, manual);
       return;
     }
 
     logger.debug('the playback queue is empty; refilling before advancing');
-    await current.queue.fill();
-    if (stopped || session !== current) return;
+    // Only until there is one video to take: a deck that has just been selected
+    // is filling its whole queue, and the viewer is waiting on the first.
+    await activeQueue(current).waitForVideo();
+    if (stopped || session !== current || !playbackBegun) return;
 
-    const retry = current.queue.takeNext();
+    const retry = activeQueue(current).takeNext() ?? takeFromAnotherDeck(current);
     if (retry === null) {
       logger.warn('the playback queue is still empty after a refill; will try again');
       current.overlays.showError('No videos are available');
@@ -612,7 +722,7 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
       // here would throw both away and leave "previous" looking like it did
       // nothing; queueing it plays it as soon as the transition finishes.
       logger.debug('deferring previous: a transition is already running');
-      current.queue.pushFront({ video: playable, origin: 'history' });
+      activeQueue(current).pushFront({ video: playable, origin: 'history' });
       return;
     }
 
@@ -622,7 +732,7 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
     if (playing !== null) {
       // Back to the front of the queue as a queue entry, so playing it again
       // records it in history normally.
-      current.queue.pushFront({ video: playing.video, origin: 'queue' });
+      activeQueue(current).pushFront({ video: playing.video, origin: 'queue' });
     }
     settle();
 
@@ -787,6 +897,18 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
         openPanel(current);
         return;
 
+      case 'next-deck':
+        cycleDeck(current, 1);
+        return;
+
+      case 'previous-deck':
+        cycleDeck(current, -1);
+        return;
+
+      case 'return-to-menu':
+        returnToMenu(current);
+        return;
+
       case 'show-settings':
         if (onShowSettings === undefined) {
           logger.debug('this platform has no settings screen');
@@ -899,14 +1021,17 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
       // A follower holds no queue to draw from; its next video arrives from the
       // leader, so a scheduled crossfade simply lets the current one play out.
       if (current === null || stopped || isFollower) return Promise.resolve(null);
-      return Promise.resolve(current.queue.takeNext());
+      if (!playbackBegun) return Promise.resolve(null);
+      return Promise.resolve(activeQueue(current).takeNext() ?? takeFromAnotherDeck(current));
     },
     returnNext: (video) => {
       const current = session;
       // Nothing to put it back into once the app has stopped; `stop` has
       // already mirrored the queue it is going to persist.
       if (current === null || stopped) return;
-      current.queue.pushFront(video);
+      // Back to the deck it came from, which may no longer be the selected one.
+      const home = video.deckId === undefined ? undefined : current.queues[video.deckId];
+      (home ?? activeQueue(current)).pushFront(video);
     },
   };
 
@@ -1094,6 +1219,7 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
     if (event.type === 'pipeline') {
       // Sooner than the next status poll, which is the whole point of the push.
       current.panel.applyPipeline(event.state);
+      applyDecks(current, event.state);
       maybeAutoPlay(current, event.state);
       return;
     }
@@ -1185,31 +1311,134 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
    * it goes, and the fresh batch is drawn in behind what is left. The video on
    * screen carries on regardless.
    */
-  const takeFreshBatch = (current: Session): void => {
-    // A follower draws nothing from the queue, and a screen still on the start
-    // screen will build its queue from the fresh batch anyway.
-    if (!playbackBegun || isFollower) return;
-    const dropped = current.queue.truncate(KEEP_AFTER_SETTINGS_CHANGE);
+  const takeFreshBatch = (current: Session, deckId: string): void => {
+    // A follower draws nothing from the queue.
+    if (isFollower) return;
+    const queue = current.queues[deckId];
+    if (queue === undefined) return;
+    const selected = deckId === activeDeckKey();
+    // Only the selected deck has videos about to play. Another deck's queue is
+    // dropped whole, and built again from the fresh batch when it is next
+    // selected.
+    const dropped = queue.truncate(selected && playbackBegun ? KEEP_AFTER_SETTINGS_CHANGE : 0);
     logger.info(`the server rebuilt its queue under new settings; dropped ${dropped} queued videos`);
-    void current.queue.fill();
-    mirrorQueue(toMirroredQueue(current));
+    if (selected && playbackBegun) void queue.fill();
+    mirrorQueues(current);
   };
+
+  /**
+   * Makes a deck the one this screen draws from.
+   *
+   * Nothing on screen changes: the video playing carries on, and so does a
+   * crossfade already under way. What changes is where the next video comes
+   * from, so the new deck's queue starts filling now, to be ready by then.
+   */
+  const switchDeck = (current: Session, deckId: string, announce: boolean): void => {
+    if (deckId === activeDeckId) return;
+    const learning = activeDeckId === null;
+    activeDeckId = deckId;
+    // The first status only says which deck was already selected.
+    if (learning) return;
+
+    logger.info(`now drawing from the deck ${deckName(deckId)}`);
+    if (announce) current.overlays.showStatus(`Deck: ${deckName(deckId)}`);
+    if (!playbackBegun || isFollower) return;
+
+    const queue = activeQueue(current);
+    if (stopQueueMonitor !== null) stopQueueMonitor();
+    stopQueueMonitor = queue.startMonitoring();
+    void queue.fill();
+    mirrorQueues(current);
+  };
+
+  const deckName = (deckId: string): string => {
+    for (let index = 0; index < deckList.length; index += 1) {
+      const deck = deckList[index];
+      if (deck !== undefined && deck.id === deckId) return deck.name;
+    }
+    return deckId;
+  };
+
+  /** Takes in the server's list of decks, and which one it has selected. */
+  const applyDecks = (current: Session, pipeline: PipelineState): void => {
+    // A server from before decks sends neither; everything stays on one queue.
+    if (pipeline.decks === undefined || pipeline.decks.length === 0) return;
+    deckList = pipeline.decks;
+
+    const generations: { [deckId: string]: number } = {};
+    for (let index = 0; index < deckList.length; index += 1) {
+      const deck = deckList[index];
+      if (deck === undefined) continue;
+      generations[deck.id] = deck.queueGeneration;
+      const seen = lastGenerations[deck.id];
+      // Only a rise counts. A fall is a server that restarted, whose numbering
+      // started again, and whose queue this screen has never drawn from.
+      if (seen !== undefined && deck.queueGeneration > seen) takeFreshBatch(current, deck.id);
+    }
+    lastGenerations = generations;
+
+    // A deck deleted from the settings: what was queued from it goes too.
+    const held = Object.keys(current.queues);
+    for (let index = 0; index < held.length; index += 1) {
+      const key = held[index] as string;
+      if (key === DEFAULT_DECK_KEY || generations[key] !== undefined) continue;
+      const queue = current.queues[key];
+      if (queue !== undefined) queue.cleanup();
+      delete current.queues[key];
+    }
+
+    const selected = pipeline.activeDeckId;
+    if (chosenDeckId !== null) {
+      if (selected === chosenDeckId || Date.now() >= chosenDeckUntil) chosenDeckId = null;
+      // Still the answer from before the choice made here reached the server.
+      else return;
+    }
+    // Chosen on another screen, or from the start screen's list.
+    switchDeck(current, selected, playbackBegun);
+  };
+
+  /** Selects a deck from this screen and tells the server, which tells the others. */
+  const chooseDeck = (current: Session, deckId: string): void => {
+    chosenDeckId = deckId;
+    chosenDeckUntil = Date.now() + DECK_CHOICE_GRACE_MS;
+    // Announced over a video; on the start screen the list itself shows it.
+    switchDeck(current, deckId, playbackBegun);
+    void attemptAsync(() => api.setActiveDeck(deckId)).then((chosen) => {
+      if (chosen.ok) return;
+      logger.warn(`could not select the deck ${deckName(deckId)} - ${chosen.error.message}`);
+      chosenDeckId = null;
+    });
+  };
+
+  /** Steps to the next deck in the list, or the previous one, wrapping round. */
+  const cycleDeck = (current: Session, step: number): void => {
+    if (deckList.length < 2) {
+      current.overlays.showStatus('There is only one deck');
+      return;
+    }
+    let at = 0;
+    for (let index = 0; index < deckList.length; index += 1) {
+      const deck = deckList[index];
+      if (deck !== undefined && deck.id === activeDeckId) at = index;
+    }
+    const next = deckList[(at + step + deckList.length) % deckList.length];
+    if (next !== undefined) chooseDeck(current, next.id);
+  };
+
+  /** Whether the server has enough prepared for Play to have something to play. */
+  const isReadyToPlay = (pipeline: PipelineState): boolean =>
+    pipeline.readyToPlay === undefined ? pipeline.queue.status === 'done' : pipeline.readyToPlay;
 
   const maybeAutoPlay = (current: Session, pipeline: PipelineState): void => {
     if (playbackBegun || autoPlaySuppressed || !pipeline.autoPlay) return;
-    if (pipeline.queue.status !== 'done') return;
+    if (!isReadyToPlay(pipeline)) return;
     void beginPlayback(current, false);
   };
 
   const applyStatus = (current: Session, status: ServiceStatus): void => {
     current.panel.applyStatus(status);
+    applyDecks(current, status.pipeline);
     maybeAutoPlay(current, status.pipeline);
-
-    // Only a rise counts. A fall is a server that restarted, whose numbering
-    // started again, and whose queue this screen has never drawn from.
-    const generation = status.queueGeneration;
-    if (lastGeneration !== null && generation > lastGeneration) takeFreshBatch(current);
-    lastGeneration = generation;
 
     const revision = status.configRevision;
     if (lastRevision !== null && revision !== lastRevision) {
@@ -1267,7 +1496,9 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
     playbackBegun = true;
     if (byViewer) autoPlaySuppressed = false;
 
-    const { loadingScreen, panel, player, queue, config } = current;
+    const { loadingScreen, panel, player, config } = current;
+    // The selected deck's queue; the others are built when they are selected.
+    const queue = activeQueue(current);
     panel.showMessage('', false);
     panel.setMode('playback');
     panel.hide();
@@ -1313,7 +1544,7 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
     const built = await queue.buildInitial((progress) => {
       loadingScreen.showQueueProgress(progress.current, progress.target);
     });
-    if (stopped || session !== current) return;
+    if (stopped || session !== current || !playbackBegun) return;
     if (!built) {
       backToStart(current, EMPTY_QUEUE_MESSAGE);
       return;
@@ -1325,9 +1556,10 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
       return;
     }
 
-    stopQueueMonitor = queue.startMonitoring();
+    // The deck may have been changed while the queue was being built.
+    stopQueueMonitor = activeQueue(current).startMonitoring();
     syncTimer = setInterval(() => {
-      mirrorQueue(toMirroredQueue(current));
+      mirrorQueues(current);
     }, config.timeouts.queueSyncInterval);
 
     awaitGesture();
@@ -1339,6 +1571,72 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
 
     startMirroring(current);
     logger.info('the player is running');
+  };
+
+  /**
+   * Stops playback and goes back to the start screen.
+   *
+   * Everything Play set going is stopped, and the player is replaced with a
+   * fresh one, so pressing Play again is exactly the first press over again.
+   * What is queued is kept, on this screen and on the server, so that press
+   * starts at once rather than building a queue from nothing.
+   */
+  const returnToMenu = (current: Session): void => {
+    if (!playbackBegun) return;
+    logger.info('stopping playback and returning to the start screen');
+
+    cancelRecovery();
+    cooldownTimer = clearTimer(cooldownTimer);
+    commandBusy = false;
+    if (syncTimer !== null) {
+      clearInterval(syncTimer);
+      syncTimer = null;
+    }
+    if (leaderTimer !== null) {
+      clearInterval(leaderTimer);
+      leaderTimer = null;
+    }
+    if (followerPollTimer !== null) {
+      clearInterval(followerPollTimer);
+      followerPollTimer = null;
+    }
+    if (followerCorrectTimer !== null) {
+      clearInterval(followerCorrectTimer);
+      followerCorrectTimer = null;
+    }
+    followed = null;
+    switchingTo = null;
+    if (stopQueueMonitor !== null) {
+      stopQueueMonitor();
+      stopQueueMonitor = null;
+    }
+    if (detachStartButton !== null) {
+      detachStartButton();
+      detachStartButton = null;
+    }
+
+    // What was on screen counts as played, so "previous" finds it afterwards.
+    const interrupted = state.get();
+    if (interrupted.playing !== null && !interrupted.settled && !isFollower) {
+      void reportEnded(interrupted.playing);
+    }
+
+    playbackBegun = false;
+    // Or auto play would start it again on the very next status poll.
+    autoPlaySuppressed = true;
+    resumeOnLoad = false;
+    state.set(INITIAL_STATE);
+
+    current.player.cleanup();
+    current.player = current.makePlayer();
+
+    // Without the video that was playing: it is in history now, not waiting.
+    mirrorQueues(current, false);
+
+    current.loadingScreen.hide();
+    current.panel.setMode('start');
+    current.panel.show();
+    current.panel.showMessage('', false);
   };
 
   const start = async (): Promise<Result<void, Error>> => {
@@ -1371,28 +1669,32 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
 
     const anchor = createOverlayAnchor(root);
     const overlays = createOverlays({ elements, config, anchor, logger: logger.child('overlays') });
-    const stage = createVideoStage(elements.videos);
-    const player = createVideoPlayer({
-      stage,
-      config,
-      logger: logger.child('player'),
-      origin,
-      events: playerEvents,
-    });
-    const queue = createPlaybackQueue({
-      api,
-      config,
-      logger: logger.child('queue'),
-      origin,
-      document: root,
-    });
+    const makePlayer = (): VideoPlayer =>
+      createVideoPlayer({
+        stage: createVideoStage(elements.videos),
+        config,
+        logger: logger.child('player'),
+        origin,
+        events: playerEvents,
+      });
+    const probe = createPlayabilityProbe({ config, origin, document: root });
+    const makeQueue = (deckId: string): PlaybackQueue =>
+      createPlaybackQueue({
+        api,
+        config,
+        logger: logger.child('queue'),
+        origin,
+        document: root,
+        probe,
+        ...(deckId === DEFAULT_DECK_KEY ? {} : { deckId }),
+      });
     const debugPanel = createDebugPanel({
       elements,
       config,
       api,
       anchor,
       logger: logger.child('debug'),
-      snapshot: () => toDebugSnapshot(player, queue),
+      snapshot: () => toDebugSnapshot(current),
     });
     const panel = createOptionsPanel({
       root,
@@ -1405,6 +1707,12 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
       },
       onClose: () => {
         closePanel(current);
+      },
+      onStop: () => {
+        returnToMenu(current);
+      },
+      onSelectDeck: (deckId) => {
+        chooseDeck(current, deckId);
       },
       onSaved: () => {
         void refreshConfig(current);
@@ -1420,8 +1728,11 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
       loadingScreen,
       overlays,
       debugPanel,
-      player,
-      queue,
+      player: makePlayer(),
+      makePlayer,
+      queues: {},
+      makeQueue,
+      probe,
       panel,
     };
     session = current;
@@ -1490,12 +1801,17 @@ export const createPlayerApp = (options: PlayerAppOptions): PlayerApp => {
       // resumes from, and it replaces the main process reaching into the
       // renderer to evaluate `getQueueStateForPersistence()`. A follower has no
       // queue of its own and must not overwrite the leader's.
-      if (!isFollower) mirrorQueue(current.queue.snapshot());
+      mirrorQueues(current, false);
       current.panel.cleanup();
       current.debugPanel.cleanup();
       current.overlays.cleanup();
       current.player.cleanup();
-      current.queue.cleanup();
+      const held = Object.keys(current.queues);
+      for (let index = 0; index < held.length; index += 1) {
+        const queue = current.queues[held[index] as string];
+        if (queue !== undefined) queue.cleanup();
+      }
+      current.probe.cleanup();
       current.anchor.cleanup();
     }
 

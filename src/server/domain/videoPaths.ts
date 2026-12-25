@@ -1,4 +1,4 @@
-import { directoryPaths, type AppConfig } from '../../shared/types/config';
+import { allDirectoryPaths, type AppConfig } from '../../shared/types/config';
 
 /**
  * Decides whether a path a client handed us is one this server is willing to
@@ -112,7 +112,9 @@ export const createVideoPathGuard = (deps: VideoPathGuardDeps): VideoPathGuard =
   const sourceRoots = (): readonly string[] => {
     const current = deps.config();
     return [
-      ...directoryPaths(current),
+      // Every deck's, not only the selected one's: a video queued from one deck
+      // is still playing, and still in history, after another is selected.
+      ...allDirectoryPaths(current),
       ...current.seasonalDirectories.map((entry) => entry.directory),
     ];
   };

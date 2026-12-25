@@ -11,6 +11,7 @@ import type {
   ConfigIssue,
   CpuLimitingConfig,
   CrossfadeConfig,
+  DeckConfig,
   DirectoryConfig,
   FilesConfig,
   ImagesConfig,
@@ -37,6 +38,8 @@ import {
   CONTROL_ACTIONS,
   LENGTH_BIAS_DIRECTIONS,
   LOG_LEVEL_NAMES,
+  MAIN_DECK_ID,
+  MAIN_DECK_NAME,
   NORMALIZATION_PRESET_NAMES,
   PERFORMANCE_MODES,
   PROCESS_PRIORITIES,
@@ -541,6 +544,111 @@ const readDirectoryEntry = (context: DecodeContext, value: unknown): DirectoryCo
   return { directory, bias: num(pick('bias'), 1, DIRECTORY_BIAS) };
 };
 
+/** What a deck id may be made of: it ends up in the names of cache files. */
+const DECK_ID_PATTERN = /^[A-Za-z0-9_-]{1,48}$/;
+
+/** An id made from a deck's name, for a deck written by hand without one. */
+const toDeckId = (name: string, position: number): string => {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return slug === '' ? `deck-${position + 1}` : slug;
+};
+
+/**
+ * One deck: `{ id, name, directories }`. The name and the id may both be left
+ * out of a file written by hand - the deck is then called by its position, and
+ * its id is made from its name.
+ */
+const readDeck = (context: DecodeContext, value: unknown, position: number): DeckConfig | null => {
+  if (!isPlainObject(value)) {
+    context.report('warning', 'ignoring a deck that is not an object');
+    return null;
+  }
+  const pick = openSection({ context, value });
+
+  const nameField = pick('name');
+  let name = `Deck ${position + 1}`;
+  if (typeof nameField.value === 'string' && nameField.value.trim() !== '') {
+    name = nameField.value.trim();
+  } else if (nameField.value !== undefined) {
+    nameField.context.report('warning', `expected a name; calling it ${name}`);
+  }
+
+  const idField = pick('id');
+  let id = toDeckId(name, position);
+  if (typeof idField.value === 'string' && DECK_ID_PATTERN.test(idField.value)) {
+    id = idField.value;
+  } else if (idField.value !== undefined) {
+    idField.context.report(
+      'warning',
+      `a deck id is up to 48 letters, digits, - or _; using ${id}`,
+    );
+  }
+
+  const directoriesField = pick('directories');
+  return {
+    id,
+    name,
+    directories: readArray(directoriesField.context, directoriesField.value, readDirectoryEntry, []),
+  };
+};
+
+/**
+ * The decks of a config file.
+ *
+ * A file from before decks existed lists its directories at the top level; it
+ * is read as a single deck, under the id whose cache files are the ones that
+ * version wrote, so upgrading neither re-scans nor re-transcodes anything.
+ */
+const readDecks = (
+  decksField: RawField,
+  legacyField: RawField,
+  base: readonly DeckConfig[],
+): readonly DeckConfig[] => {
+  const raw = decksField.value;
+  const absent = raw === undefined || (Array.isArray(raw) && raw.length === 0);
+  if (absent) {
+    if (legacyField.value === undefined) return base;
+    return [
+      {
+        id: MAIN_DECK_ID,
+        name: MAIN_DECK_NAME,
+        directories: readArray(legacyField.context, legacyField.value, readDirectoryEntry, []),
+      },
+    ];
+  }
+
+  if (legacyField.value !== undefined) {
+    legacyField.context.report('warning', 'ignored: the directories are now listed under decks');
+  }
+  if (!Array.isArray(raw)) {
+    decksField.context.report('warning', 'expected a list of decks');
+    return base;
+  }
+
+  const decks: DeckConfig[] = [];
+  const taken: Record<string, boolean> = {};
+  for (let index = 0; index < raw.length; index += 1) {
+    const context = decksField.context.at(index);
+    const deck = readDeck(context, raw[index] as unknown, index);
+    if (deck === null) continue;
+    // Two decks under one id would share an index and a queue.
+    let id = deck.id;
+    for (let suffix = 2; taken[id.toLowerCase()] === true; suffix += 1) {
+      id = `${deck.id.slice(0, 44)}-${suffix}`;
+    }
+    if (id !== deck.id) {
+      context.at('id').report('warning', `${deck.id} is already another deck's id; using ${id}`);
+    }
+    taken[id.toLowerCase()] = true;
+    decks.push(id === deck.id ? deck : { ...deck, id });
+  }
+  return decks.length === 0 ? base : decks;
+};
+
 const readLengthBias = (source: RawField, base: LengthBiasConfig): LengthBiasConfig => {
   const pick = openSection(source);
   return {
@@ -565,6 +673,7 @@ const readStartup = (source: RawField, base: StartupConfig): StartupConfig => {
     autoQueueAfterIndex: bool(pick('autoQueueAfterIndex'), base.autoQueueAfterIndex),
     autoPlayAfterQueue: bool(pick('autoPlayAfterQueue'), base.autoPlayAfterQueue),
     restoreOnLaunch: bool(pick('restoreOnLaunch'), base.restoreOnLaunch),
+    waitForAllDecks: bool(pick('waitForAllDecks'), base.waitForAllDecks),
   };
 };
 
@@ -619,20 +728,19 @@ export const normalizeConfig = (
   const collector = createIssueCollector();
   const pick = openSection({ context: collector.context, value: raw });
 
-  const directoriesField = pick('directories');
-  const directories = readArray(
-    directoriesField.context,
-    directoriesField.value,
-    readDirectoryEntry,
-    base.directories,
-  );
-  if (directories.length === 0) {
-    directoriesField.context.report('error', 'no video directories are configured');
+  const decksField = pick('decks');
+  const legacyDirectoriesField = pick('directories');
+  const decks = readDecks(decksField, legacyDirectoriesField, base.decks);
+  if (!decks.some((deck) => deck.directories.length > 0)) {
+    // Reported where the user would fix it: the old top-level list in a file
+    // that still has one, the decks otherwise.
+    const where = legacyDirectoriesField.value !== undefined ? legacyDirectoriesField : decksField;
+    where.context.report('error', 'no video directories are configured');
   }
 
   const seasonalField = pick('seasonalDirectories');
   const config: AppConfig = {
-    directories,
+    decks,
     seasonalDirectories: readArray(
       seasonalField.context,
       seasonalField.value,

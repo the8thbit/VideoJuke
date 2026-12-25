@@ -10,6 +10,9 @@ import { DEFAULT_CONFIG } from './defaults';
  * saying two different things about one setting.
  */
 const LEGACY_SIBLINGS: Readonly<Record<string, string>> = {
+  // A file from before decks lists its directories at the top level, and is
+  // read as one deck. Once decks are written, that list would only contradict.
+  decks: 'directories',
   'audio.surroundProcessingEnabled': 'enabled51Processing',
   'audio.outputChannels': 'forceOutputChannels',
   'audio.normalization.targetLufs': 'targetLUFS',
@@ -81,6 +84,16 @@ const compactDirectories = (value: unknown): unknown => {
   });
 };
 
+/** The same, for the directories of every deck in a saved list of decks. */
+const compactDecks = (value: unknown): unknown => {
+  if (!Array.isArray(value)) return value;
+  return value.map((deck: unknown) =>
+    isPlainObject(deck) && 'directories' in deck
+      ? { ...deck, directories: compactDirectories(deck.directories) }
+      : deck,
+  );
+};
+
 /**
  * Lays a settings patch over the raw contents of config.json.
  *
@@ -123,7 +136,7 @@ export const applyConfigPatch = (raw: unknown, patch: unknown): PatchOutcome => 
         continue;
       }
 
-      result[key] = fieldPath === 'directories' ? compactDirectories(change) : change;
+      result[key] = fieldPath === 'decks' ? compactDecks(change) : change;
       touched.push(fieldPath);
       const legacy = LEGACY_SIBLINGS[fieldPath];
       if (legacy !== undefined) delete result[legacy];

@@ -1,7 +1,7 @@
 import { computeConfigHash } from '../../shared/config/hash';
 import type { Clock } from '../../shared/time/clock';
 import { asIsoTimestamp, type IsoTimestamp } from '../../shared/types/brand';
-import type { AppConfig } from '../../shared/types/config';
+import type { LibraryConfig } from '../../shared/types/config';
 import type { Logger } from '../../shared/types/logging';
 import type { PreprocessedVideo } from '../../shared/types/video';
 import { readField } from '../../shared/util/decode';
@@ -37,7 +37,8 @@ export interface QueuePersistenceDeps {
   readonly paths: AppPaths;
   readonly clock: Clock;
   readonly logger: Logger;
-  readonly config: () => AppConfig;
+  /** The settings as this saved queue's deck sees them. */
+  readonly config: () => LibraryConfig;
   readonly digest: (input: string) => string;
   /** The saved file is untrusted input: a previous run may have been fed paths. */
   readonly videoPaths: VideoPathGuard;

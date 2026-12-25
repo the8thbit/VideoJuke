@@ -3,7 +3,7 @@ import type { Request, RequestHandler, Response } from 'express';
 
 import { toIsoTimestamp } from '../../shared/time/clock';
 import type { Logger } from '../../shared/types/logging';
-import { HTTP_ROUTES } from '../../shared/types/protocol';
+import { DECK_PARAM, HTTP_ROUTES } from '../../shared/types/protocol';
 import { toError } from '../../shared/types/result';
 import type { PlayableVideo, PreprocessedVideo } from '../../shared/types/video';
 import { readField } from '../../shared/util/decode';
@@ -51,6 +51,10 @@ const readEnabled = (body: unknown): boolean | null => {
   const enabled = readField(body, 'enabled');
   return typeof enabled === 'boolean' ? enabled : null;
 };
+
+/** A deck id from a body field or a query parameter, or undefined for "the selected one". */
+const readDeckId = (value: unknown): string | undefined =>
+  typeof value === 'string' && value !== '' ? value : undefined;
 
 const readMessage = (body: unknown): string | null => {
   const message = readField(body, 'message');
@@ -188,6 +192,19 @@ export const createPlayerRouter = ({
     }),
   );
 
+  router.post(
+    HTTP_ROUTES.activeDeck,
+    asyncHandler(async (request, response) => {
+      const deckId = readDeckId(readField(request.body, 'deckId'));
+      if (deckId === undefined) {
+        sendBadRequest(response, 'expected { deckId: string }');
+        return;
+      }
+      await service.setActiveDeck(deckId);
+      response.json(ACKNOWLEDGED);
+    }),
+  );
+
   router.get(
     HTTP_ROUTES.settings,
     asyncHandler(async (_request, response) => {
@@ -219,8 +236,8 @@ export const createPlayerRouter = ({
 
   router.get(
     HTTP_ROUTES.nextVideo,
-    asyncHandler(async (_request, response) => {
-      sendVideo(response, await service.takeNextVideo());
+    asyncHandler(async (request, response) => {
+      sendVideo(response, await service.takeNextVideo(readDeckId(request.query[DECK_PARAM])));
     }),
   );
 
@@ -290,7 +307,10 @@ export const createPlayerRouter = ({
   router.post(
     HTTP_ROUTES.syncPlaybackQueue,
     asyncHandler(async (request, response) => {
-      await service.syncPlaybackQueue(readVideoList(request.body, videoPaths));
+      await service.syncPlaybackQueue(
+        readVideoList(request.body, videoPaths),
+        readDeckId(readField(request.body, 'deckId')),
+      );
       response.json(ACKNOWLEDGED);
     }),
   );

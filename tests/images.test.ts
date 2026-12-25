@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import { classifyConfigChange } from '../src/shared/config/changeImpact';
 import { normalizeConfig } from '../src/shared/config/normalize';
-import type { AppConfig } from '../src/shared/types/config';
+import { mainLibrary, type AppConfig } from '../src/shared/types/config';
 import { asIsoTimestamp } from '../src/shared/types/brand';
 import { err, ok, type Result } from '../src/shared/types/result';
 import { extensionOf, indexedExtensions, isImagePath } from '../src/shared/video/mediaKind';
@@ -237,6 +237,7 @@ describe('scanning a directory', () => {
         videoIndexFile: 'C:/app/cache/video-index.json',
         queueStateFile: 'C:/app/cache/queue-state.json',
         historyFile: 'C:/app/cache/persisted-history.json',
+        activeDeckFile: 'C:/app/cache/active-deck.json',
         archiveFlagsFile: 'C:/app/flagged_for_archive.json',
         favoritesFile: 'C:/vj/favorites.json',
       },
@@ -248,7 +249,7 @@ describe('scanning a directory', () => {
       logger: silentLogger,
       random: () => 0,
       digest: (input) => input,
-      config: () => config,
+      config: () => mainLibrary(config),
       videoPaths: createVideoPathGuard({ tempDirectory: 'C:/app/temp', config: () => config }),
     });
     const { snapshot } = await index.rebuild();

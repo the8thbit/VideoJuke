@@ -1,6 +1,6 @@
 import { isAbsolute, join, resolve } from 'path';
 
-import type { SystemConfig } from '../../shared/types/config';
+import { MAIN_DECK_ID, type SystemConfig } from '../../shared/types/config';
 
 /** Every filesystem location the application reads or writes. */
 export interface AppPaths {
@@ -14,9 +14,12 @@ export interface AppPaths {
   readonly tempDirectory: string;
   /** Where archived videos are moved to; never scanned. */
   readonly archiveDirectory: string;
+  /** The main deck's index and saved queue; see {@link deckPaths} for the others. */
   readonly videoIndexFile: string;
   readonly queueStateFile: string;
   readonly historyFile: string;
+  /** Which deck was selected, so a restart comes back to it. */
+  readonly activeDeckFile: string;
   /**
    * The archive list, beside config.json rather than in the cache.
    *
@@ -81,7 +84,27 @@ export const resolveAppPaths = ({
     videoIndexFile: join(cacheDirectory, 'video-index.json'),
     queueStateFile: join(cacheDirectory, 'queue-state.json'),
     historyFile: join(cacheDirectory, 'persisted-history.json'),
+    activeDeckFile: join(cacheDirectory, 'active-deck.json'),
     archiveFlagsFile: join(workingDirectory, 'flagged_for_archive.json'),
     favoritesFile: join(workingDirectory, 'favorites.json'),
   };
 };
+
+/**
+ * The same layout with the two files that belong to one deck: its index and its
+ * saved queue. Every deck-scoped store is handed this rather than taught about
+ * decks, so each reads and writes "the" index file and finds its own.
+ *
+ * The main deck keeps the unadorned names, which are the ones every version
+ * before decks wrote, so an upgrade finds its index and its queue where it left
+ * them. Deck ids are restricted to letters, digits, `-` and `_` when the
+ * settings are read, which is what makes them safe to put in a file name.
+ */
+export const deckPaths = (paths: AppPaths, deckId: string): AppPaths =>
+  deckId === MAIN_DECK_ID
+    ? paths
+    : {
+        ...paths,
+        videoIndexFile: join(paths.cacheDirectory, `video-index.${deckId}.json`),
+        queueStateFile: join(paths.cacheDirectory, `queue-state.${deckId}.json`),
+      };

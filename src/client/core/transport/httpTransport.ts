@@ -4,6 +4,7 @@ import type { ClientConfig } from '../../../shared/types/config';
 import type { Logger } from '../../../shared/types/logging';
 import {
   AUTH_SCHEME,
+  DECK_PARAM,
   HTTP_ROUTES,
   WEBSOCKET_SUBPROTOCOL,
   type LeaderSnapshot,
@@ -444,6 +445,7 @@ export const createHttpTransport = (options: HttpTransportOptions): HttpTranspor
     requeue: () => command(HTTP_ROUTES.requeue, {}),
     setAutoQueue: (enabled) => command(HTTP_ROUTES.autoQueue, { enabled }),
     setAutoPlay: (enabled) => command(HTTP_ROUTES.autoPlay, { enabled }),
+    setActiveDeck: (deckId) => command(HTTP_ROUTES.activeDeck, { deckId }),
     getEditableConfig: async () =>
       readJson<EditableConfig>(await send('GET', HTTP_ROUTES.settings)),
     saveConfig: async (patch) =>
@@ -451,8 +453,15 @@ export const createHttpTransport = (options: HttpTransportOptions): HttpTranspor
     getRecentLog: async () =>
       readJson<readonly LogRecord[]>(await send('GET', HTTP_ROUTES.recentLog)),
 
-    takeNextVideo: async () =>
-      readOptionalJson<PlayableVideo>(await send('GET', HTTP_ROUTES.nextVideo)),
+    takeNextVideo: async (deckId) =>
+      readOptionalJson<PlayableVideo>(
+        await send(
+          'GET',
+          deckId === undefined
+            ? HTTP_ROUTES.nextVideo
+            : `${HTTP_ROUTES.nextVideo}?${DECK_PARAM}=${encodeURIComponent(deckId)}`,
+        ),
+      ),
     takePreviousVideo: async () =>
       readOptionalJson<PlayableVideo>(await send('GET', HTTP_ROUTES.previousVideo)),
     ensurePlayable: async (video) =>
@@ -467,7 +476,8 @@ export const createHttpTransport = (options: HttpTransportOptions): HttpTranspor
     recordManualSkip: (video) => command(HTTP_ROUTES.manualSkip, { video }),
     recordReturnToPrevious: (video) => command(HTTP_ROUTES.returnToPrevious, { video }),
 
-    syncPlaybackQueue: (videos) => command(HTTP_ROUTES.syncPlaybackQueue, { videos }),
+    syncPlaybackQueue: (videos, deckId) =>
+      command(HTTP_ROUTES.syncPlaybackQueue, { videos, deckId }),
 
     // The publication as it is declared, with the record under `video`. It used
     // to be flattened into the body as well, which `routes.ts` tolerated because

@@ -11,6 +11,7 @@ VideoJuke supports two deployment modes:
 ## Features
 
 - **Random Video Playback**: Continuously plays videos from multiple configured directories
+- **Decks**: Named libraries, each with its own directories, index and queues; pick one before playing and switch between them mid-playback
 - **Selection Biases**: Weight each directory, and tilt picks towards shorter or longer videos
 - **Pictures**: Images in your directories play too, each held on screen for 2.5 seconds; animated GIFs play through once
 - **Start Screen & Options Panel**: Index, queue and play on request, and edit every setting from the player, even mid-video
@@ -132,16 +133,28 @@ npm run dev:web
 
 1. **First Run**: On first startup, VideoJuke creates `config.json` from `config.default.json`
 
-2. **Configure Video Directories**: Edit `config.json` to add your video folders:
+2. **Configure Video Directories**: Edit `config.json` to add your video folders
+   to a deck (or add them from the start screen, under **Decks and their
+   directories**):
    ```json
    {
-     "directories": [
-       "C:\\Users\\YourName\\Videos",
-       "D:\\Movies\\Collection",
-       "/path/to/your/videos"
+     "decks": [
+       {
+         "id": "main",
+         "name": "Main",
+         "directories": [
+           "C:\\Users\\YourName\\Videos",
+           "D:\\Movies\\Collection",
+           "/path/to/your/videos"
+         ]
+       }
      ]
    }
    ```
+
+   A `config.json` from before decks, with a top-level `"directories"` list,
+   still works: it is read as one deck called Main, and keeps the index and
+   queue it already had. See [Decks](#decks) for more than one.
 
    Only the files directly inside each directory are indexed. To include
    subfolders, list them as directories of their own or set
@@ -177,10 +190,13 @@ npm run dev:web
 
 ## Start Screen and Options
 
-Every client opens on the same screen: three steps across the top, every
-setting below them, and the server's recent warnings and errors at the bottom.
+Every client opens on the same screen: the deck list, three steps across the
+top, every setting below them, and the server's recent warnings and errors at
+the bottom.
 
-- **Index** scans the configured directories. Once it has run it becomes
+- **Deck** selects which deck videos are drawn from, and **New deck** adds one;
+  see [Decks](#decks). The steps below show the selected deck.
+- **Index** scans every deck's directories. Once it has run it becomes
   **Clear index**, which forgets the index and the queue built from it.
 - **Queue** transcodes the first few videos. Until the index is done, the button
   is an **Auto queue** toggle instead: switch it on and the queue starts by
@@ -190,6 +206,9 @@ setting below them, and the server's recent warnings and errors at the bottom.
 - **Play** builds this screen's playback queue and starts watching. Until the
   queue is ready it is an **Auto play** toggle, which starts playback as soon as
   the queue is.
+- Opened over a video, the panel also has **Stop and return to menu**, which
+  stops playback and comes back to this screen. `Backspace` does the same
+  without opening the panel.
 
 Both Clear buttons ask for a second press within four seconds, so neither can
 be set off by accident. Tick **Finished steps re-index and requeue instead of
@@ -228,6 +247,57 @@ entries, or switching the length bias on for the first time) within 3 to 10.
 
 Anyone with the access token can use the panel, and so can change which
 directories are played; the token itself can only be changed in `config.json`.
+
+## Decks
+
+A deck is a named library: its own directories and their biases, its own index
+and its own queues. Every deck is kept indexed and queued; one of them is
+selected, and that is the one videos are drawn from.
+
+- **Selecting**: pick a deck from the **Deck** list on the start screen before
+  pressing Play. The choice is shared by every screen and remembered across
+  restarts.
+- **Switching while playing**: press `D` to step to the next deck and `Shift+D`
+  to step back (or push the right stick right or left on a controller). Nothing
+  changes at once: the video on screen plays on, and the next video, and every
+  one after it, comes from the new deck. The deck list in the options panel
+  does the same.
+- **Creating**: press **New deck** on the start screen. It adds a deck to
+  **Decks and their directories** in the settings below; give it a name and its
+  directories and press **Save settings**. Decks are renamed and deleted in the
+  same place. Deleting a deck deletes its index and the videos prepared for it,
+  never the files in its directories.
+- **What gets prepared first**: the selected deck always comes first. Its first
+  few videos are prepared, then the rest of its queue, and only once that is
+  full are the other decks prepared, each one's first few videos before anyone's
+  remainder. Selecting a different deck moves it to the front straight away.
+- **When Play is ready**: as soon as the selected deck has its first videos.
+  Turn on `startup.waitForAllDecks` (**Wait for all decks**, under Startup) to
+  hold Play back until every deck has; it is off by default.
+
+Index, Queue and the two Clear buttons act on every deck. A deck that has just
+been selected and has nothing prepared yet does not stop playback: videos
+already queued from the previous deck carry on until the new one has something
+to give.
+
+```json
+{
+  "decks": [
+    { "id": "films", "name": "Films", "directories": ["D:\\Videos\\Films"] },
+    {
+      "id": "music",
+      "name": "Music videos",
+      "directories": ["D:\\Videos\\Music", { "directory": "D:\\Videos\\Live", "bias": 2 }]
+    }
+  ],
+  "startup": { "waitForAllDecks": false }
+}
+```
+
+A deck's `id` is what its cache files are named after, so it stays the same
+when the deck is renamed. It may hold letters, digits, `-` and `_`; a deck
+written by hand without one is given an id made from its name. Favorites,
+history, seasonal directories and every other setting are shared by all decks.
 
 ## Project Structure
 
@@ -302,7 +372,7 @@ without a filesystem, ffmpeg or a browser. See
 
 ```json
 {
-  "directories": ["path/to/videos"],
+  "decks": [{ "id": "main", "name": "Main", "directories": ["path/to/videos"] }],
   "video": {
     "preprocessedQueueSize": 20,
     "playbackQueueSize": 50,
@@ -348,10 +418,16 @@ inside a library.
 
 ```json
 {
-  "directories": [
-    "D:\Videos\Music",
-    { "directory": "D:\Videos\Shorts", "bias": 2 },
-    { "directory": "D:\Videos\Films", "bias": 0.5 }
+  "decks": [
+    {
+      "id": "main",
+      "name": "Main",
+      "directories": [
+        "D:\Videos\Music",
+        { "directory": "D:\Videos\Shorts", "bias": 2 },
+        { "directory": "D:\Videos\Films", "bias": 0.5 }
+      ]
+    }
   ],
   "selection": {
     "scaleBiasByDirectorySize": true,
@@ -662,6 +738,7 @@ controller for the list currently in force.
 - `B` - Toggle blur effects
 
 ### Library
+- `D` - Switch to the next deck; `Shift+D` to the previous one. The next video comes from it
 - `S` - Add the current video to the favorites, or take it out
 - `A` - Flag the current video for archiving, or clear the flag
 
@@ -673,6 +750,7 @@ controller for the list currently in force.
 - `O` - Open or close the options panel
 
 ### Application
+- `Backspace` - Stop playback and return to the start screen
 - `ESC` - Close the options panel over a video; otherwise quit (Electron) / close the tab (Web)
 
 While the options panel is open, the player's other keys are paused so that
@@ -699,11 +777,12 @@ with the page focused; the desktop app does the same.
 | Left stick | | Same as the D-pad |
 | LS (press) | Toggle loop | |
 | RS (press) | Reset speed | |
+| Right stick ← / → | Previous / next deck | |
 | View | Show the controls list | |
 | Menu | Open or close the options panel | Same |
 
-Crossfade, archiving, the debug overlay and quitting have no button by
-default. The panel's own controller layout is fixed, so a bad binding can never
+Crossfade, archiving, the debug overlay, stopping back to the menu and quitting
+have no button by default; **Stop and return to menu** is in the options panel. The panel's own controller layout is fixed, so a bad binding can never
 leave the one screen that fixes bindings impossible to move around in.
 
 In a browser, the first video after Play waits for a click or key press
@@ -756,18 +835,19 @@ The TV remote's buttons are fixed and are not affected.
 - `POST /api/pipeline/queue` - Start preparing the queue (once indexed)
 - `POST /api/pipeline/auto-queue` - `{ "enabled": true }` sets this session's auto queue
 - `POST /api/pipeline/auto-play` - `{ "enabled": true }` sets this session's auto play
+- `POST /api/active-deck` - `{ "deckId": "music" }` selects the deck videos are drawn from
 - `GET /api/settings` - The settings as the options panel shows them (access token blanked)
 - `POST /api/settings` - Save the changed fields, nested as in `config.json`; refused whole if any value is invalid
 - `GET /api/log` - Recent warnings and errors
 - `GET /api/detailed-stats` - Full diagnostics behind the debug overlay
-- `GET /api/next-video` - Take the next prepared video (204 when there is none)
+- `GET /api/next-video` - Take the next prepared video (204 when there is none); `?deck=<id>` takes it from that deck rather than the selected one
 - `GET /api/previous-video` - Take the last played video back out of history
 - `POST /api/ensure-playable` - Re-transcode a video whose temp file is gone
 - `POST /api/video-ended` - Report completion, which records it in history
 - `POST /api/video-error` - Report a playback failure
 - `POST /api/manual-skip` - Report a skip
 - `POST /api/return-to-previous` - Report a step backwards
-- `POST /api/playback-queue` - Mirror the client queue so a restart can resume it
+- `POST /api/playback-queue` - Mirror the client queue so a restart can resume it; `deckId` in the body says which deck's
 - `GET /videos?filename=<encoded>` - Stream a transcoded video, with range support
 - `GET /health` - Liveness check
 

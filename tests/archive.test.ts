@@ -106,6 +106,7 @@ const paths = {
   videoIndexFile: 'C:/videojuke/cache/video-index.json',
   queueStateFile: 'C:/videojuke/cache/queue-state.json',
   historyFile: 'C:/videojuke/cache/persisted-history.json',
+  activeDeckFile: 'C:/videojuke/cache/active-deck.json',
   archiveFlagsFile: FLAGS_FILE,
   favoritesFile: 'C:/vj/favorites.json',
 };

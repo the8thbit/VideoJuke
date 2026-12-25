@@ -1,5 +1,11 @@
 {
-  "directories": [],
+  "decks": [
+    {
+      "id": "main",
+      "name": "Main",
+      "directories": []
+    }
+  ],
   "seasonalDirectories": [],
   "selection": {
     "scaleBiasByDirectorySize": true,
@@ -13,7 +19,8 @@
   "startup": {
     "autoQueueAfterIndex": false,
     "autoPlayAfterQueue": false,
-    "restoreOnLaunch": true
+    "restoreOnLaunch": true,
+    "waitForAllDecks": false
   },
   "network": {
     "server": {
@@ -220,6 +227,9 @@
       "toggleDebug": ["Q"],
       "toggleControls": ["?", "/"],
       "toggleOptions": ["O"],
+      "nextDeck": ["D"],
+      "previousDeck": [],
+      "returnToMenu": ["Backspace"],
       "exit": ["Escape"]
     },
     "gamepad": {
@@ -243,6 +253,9 @@
       "toggleDebug": [],
       "toggleControls": ["View"],
       "toggleOptions": ["Menu"],
+      "nextDeck": ["RightStickRight"],
+      "previousDeck": ["RightStickLeft"],
+      "returnToMenu": [],
       "exit": []
     }
   }

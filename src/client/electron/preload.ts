@@ -59,11 +59,12 @@ const videojuke: PlayerApi = {
   requeue: () => invoke<void>(IPC_CHANNELS.requeue),
   setAutoQueue: (enabled) => invoke<void>(IPC_CHANNELS.setAutoQueue, enabled),
   setAutoPlay: (enabled) => invoke<void>(IPC_CHANNELS.setAutoPlay, enabled),
+  setActiveDeck: (deckId) => invoke<void>(IPC_CHANNELS.setActiveDeck, deckId),
   getEditableConfig: () => invoke<EditableConfig>(IPC_CHANNELS.getEditableConfig),
   saveConfig: (patch) => invoke<ConfigSaveResult>(IPC_CHANNELS.saveConfig, patch),
   getRecentLog: () => invoke<readonly LogRecord[]>(IPC_CHANNELS.getRecentLog),
 
-  takeNextVideo: () => invoke<PlayableVideo | null>(IPC_CHANNELS.takeNextVideo),
+  takeNextVideo: (deckId) => invoke<PlayableVideo | null>(IPC_CHANNELS.takeNextVideo, deckId),
   takePreviousVideo: () => invoke<PlayableVideo | null>(IPC_CHANNELS.takePreviousVideo),
   ensurePlayable: (video) => invoke<PlayableVideo | null>(IPC_CHANNELS.ensurePlayable, video),
 
@@ -72,7 +73,8 @@ const videojuke: PlayerApi = {
   recordManualSkip: (video) => invoke<void>(IPC_CHANNELS.recordManualSkip, video),
   recordReturnToPrevious: (video) => invoke<void>(IPC_CHANNELS.recordReturnToPrevious, video),
 
-  syncPlaybackQueue: (videos) => invoke<void>(IPC_CHANNELS.syncPlaybackQueue, videos),
+  syncPlaybackQueue: (videos, deckId) =>
+    invoke<void>(IPC_CHANNELS.syncPlaybackQueue, { videos, deckId }),
 
   toggleArchiveFlag: (video) => invoke<boolean>(IPC_CHANNELS.toggleArchiveFlag, video),
   toggleFavorite: (video) => invoke<boolean>(IPC_CHANNELS.toggleFavorite, video),

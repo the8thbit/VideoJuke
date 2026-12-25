@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { DEFAULT_CONFIG } from '../src/shared/config/defaults';
 import { computeConfigHash, indexRelevantConfigFingerprint } from '../src/shared/config/hash';
 import { normalizeConfig } from '../src/shared/config/normalize';
+import { mainLibrary } from '../src/shared/types/config';
 
 // Tests compile to .tsbuild/test/tests, three levels below the repository root.
 const REPO_ROOT = join(__dirname, '..', '..', '..');
@@ -66,7 +67,7 @@ describe('normalizeConfig', () => {
     // Only the empty-directories error, which is genuinely true of the defaults.
     assert.deepEqual(
       issues.map((issue) => issue.path),
-      ['directories'],
+      ['decks'],
     );
   });
 
@@ -83,7 +84,7 @@ describe('normalizeConfig', () => {
       video: { preprocessedQueueSize: 7 },
     });
 
-    assert.deepEqual(config.directories, [{ directory: '/videos', bias: 1 }]);
+    assert.deepEqual(config.decks[0]?.directories, [{ directory: '/videos', bias: 1 }]);
     assert.equal(config.video.preprocessedQueueSize, 7);
     assert.equal(config.video.playbackQueueSize, DEFAULT_CONFIG.video.playbackQueueSize);
     assert.deepEqual(config.audio, DEFAULT_CONFIG.audio);
@@ -235,13 +236,16 @@ describe('config fingerprint', () => {
       video: { updateInterval: 7654321 },
     }).config;
 
-    assert.equal(indexRelevantConfigFingerprint(base), indexRelevantConfigFingerprint(tweaked));
+    assert.equal(
+      indexRelevantConfigFingerprint(mainLibrary(base)),
+      indexRelevantConfigFingerprint(mainLibrary(tweaked)),
+    );
   });
 
   it('changes when the scanned directories change', () => {
     assert.notEqual(
-      indexRelevantConfigFingerprint(withDirectories(['/a'])),
-      indexRelevantConfigFingerprint(withDirectories(['/a', '/b'])),
+      indexRelevantConfigFingerprint(mainLibrary(withDirectories(['/a']))),
+      indexRelevantConfigFingerprint(mainLibrary(withDirectories(['/a', '/b']))),
     );
   });
 
@@ -250,6 +254,9 @@ describe('config fingerprint', () => {
     const second = normalizeConfig({ video: { updateInterval: 1000 }, directories: ['/a'] }).config;
 
     const digest = (input: string): string => `len:${input.length}`;
-    assert.equal(computeConfigHash(first, digest), computeConfigHash(second, digest));
+    assert.equal(
+      computeConfigHash(mainLibrary(first), digest),
+      computeConfigHash(mainLibrary(second), digest),
+    );
   });
 });

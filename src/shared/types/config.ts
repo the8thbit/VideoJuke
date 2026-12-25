@@ -41,6 +41,26 @@ export interface DirectoryConfig {
   readonly bias: number;
 }
 
+/**
+ * A named library: its own directories and their biases, and with them its own
+ * index and its own queues. One deck is selected at a time and is the one videos
+ * are drawn from; the others are kept indexed and queued so switching is quick.
+ */
+export interface DeckConfig {
+  /**
+   * What the deck's cache files and the protocol call it. Letters, digits, `-`
+   * and `_` only, and never changed by renaming the deck, so a rename keeps the
+   * index and the queue already built.
+   */
+  readonly id: string;
+  readonly name: string;
+  readonly directories: readonly DirectoryConfig[];
+}
+
+/** The id and name of the deck a config file without `decks` is read as. */
+export const MAIN_DECK_ID = 'main';
+export const MAIN_DECK_NAME = 'Main';
+
 export interface SeasonalDirectoryConfig {
   /** Absolute or project-relative directory scanned only while conditions hold. */
   readonly directory: string;
@@ -345,6 +365,12 @@ export interface StartupConfig {
    * waits to be re-indexed as before.
    */
   readonly restoreOnLaunch: boolean;
+  /**
+   * Hold Play back until every deck has enough prepared to start on, rather
+   * than only the selected one. Off by default: the selected deck is prepared
+   * first, and the others catch up behind the video that is playing.
+   */
+  readonly waitForAllDecks: boolean;
 }
 
 /**
@@ -372,6 +398,9 @@ export type ControlAction =
   | 'toggleDebug'
   | 'toggleControls'
   | 'toggleOptions'
+  | 'nextDeck'
+  | 'previousDeck'
+  | 'returnToMenu'
   | 'exit';
 
 export const CONTROL_ACTIONS: readonly ControlAction[] = [
@@ -395,6 +424,9 @@ export const CONTROL_ACTIONS: readonly ControlAction[] = [
   'toggleDebug',
   'toggleControls',
   'toggleOptions',
+  'nextDeck',
+  'previousDeck',
+  'returnToMenu',
   'exit',
 ];
 
@@ -445,7 +477,8 @@ export interface ControlsConfig {
  * consumers never need fallbacks: parsing happens exactly once, at the edge.
  */
 export interface AppConfig {
-  readonly directories: readonly DirectoryConfig[];
+  /** Never empty: a file that names no deck is read as one deck called Main. */
+  readonly decks: readonly DeckConfig[];
   readonly seasonalDirectories: readonly SeasonalDirectoryConfig[];
   readonly selection: SelectionConfig;
   readonly startup: StartupConfig;
@@ -488,6 +521,48 @@ export const toClientConfig = (config: AppConfig): ClientConfig => ({
 /** A single problem found while normalising a user config file. */
 export type ConfigIssue = DecodeIssue;
 
-/** The paths of the regular source directories, without their biases. */
-export const directoryPaths = (config: Pick<AppConfig, 'directories'>): readonly string[] =>
+/**
+ * The settings as one deck sees them: everything shared, plus that deck's own
+ * directories. An index and a queue belong to one deck, so this is what they
+ * are handed, and neither needs to know that other decks exist.
+ */
+export type LibraryConfig = AppConfig & { readonly directories: readonly DirectoryConfig[] };
+
+export const toLibraryConfig = (config: AppConfig, deck: DeckConfig): LibraryConfig => ({
+  ...config,
+  directories: deck.directories,
+});
+
+/** The settings as the first deck sees them, which is the whole of a one-deck library. */
+export const mainLibrary = (config: AppConfig): LibraryConfig =>
+  toLibraryConfig(
+    config,
+    config.decks[0] ?? { id: MAIN_DECK_ID, name: MAIN_DECK_NAME, directories: [] },
+  );
+
+/** The deck with this id, or null when the settings have none. */
+export const findDeck = (config: Pick<AppConfig, 'decks'>, id: string): DeckConfig | null => {
+  for (let index = 0; index < config.decks.length; index += 1) {
+    const deck = config.decks[index];
+    if (deck !== undefined && deck.id === id) return deck;
+  }
+  return null;
+};
+
+/** The paths of one deck's source directories, without their biases. */
+export const directoryPaths = (config: Pick<LibraryConfig, 'directories'>): readonly string[] =>
   config.directories.map((entry) => entry.directory);
+
+/** The source directories of every deck, which is what a path may be inside. */
+export const allDirectoryPaths = (config: Pick<AppConfig, 'decks'>): readonly string[] => {
+  const paths: string[] = [];
+  for (let index = 0; index < config.decks.length; index += 1) {
+    const deck = config.decks[index];
+    if (deck === undefined) continue;
+    for (let at = 0; at < deck.directories.length; at += 1) {
+      const entry = deck.directories[at];
+      if (entry !== undefined) paths.push(entry.directory);
+    }
+  }
+  return paths;
+};
