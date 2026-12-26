@@ -118,6 +118,9 @@ const CONFIRM_WINDOW_MS = 4000;
  * status already on its way when it was picked still names the old one.
  */
 const DECK_CHOICE_GRACE_MS = 5000;
+
+/** How long the notice of a settings change being applied stays up. */
+const UPDATE_BANNER_MS = 6000;
 /** How often the log is re-read while the panel is open. */
 const LOG_POLL_INTERVAL_MS = 2000;
 /** Rows kept in the log; the server keeps the same number. */
@@ -823,9 +826,36 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
     if (run !== null) run();
   });
 
+  /**
+   * When the notice for the update now running goes away, or null between
+   * updates. It announces a settings change rather than tracking it: a re-index
+   * can run for hours, and the notice sat over the picture for all of them.
+   */
+  let bannerUntil: number | null = null;
+  let bannerTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const stopBannerTimer = (): void => {
+    if (bannerTimer !== null) clearTimeout(bannerTimer);
+    bannerTimer = null;
+  };
+
   const renderBanner = (): void => {
     const update = pipeline.update;
     if (update === null) {
+      bannerUntil = null;
+      stopBannerTimer();
+      setClass(banner, HIDDEN_CLASS, true);
+      return;
+    }
+    if (bannerUntil === null) {
+      bannerUntil = Date.now() + UPDATE_BANNER_MS;
+      stopBannerTimer();
+      bannerTimer = setTimeout(() => {
+        bannerTimer = null;
+        if (!disposed) renderBanner();
+      }, UPDATE_BANNER_MS + 50);
+    }
+    if (Date.now() >= bannerUntil) {
       setClass(banner, HIDDEN_CLASS, true);
       return;
     }
@@ -1763,6 +1793,7 @@ export const createOptionsPanel = (deps: OptionsPanelDeps): OptionsPanel => {
       stopLogPolling();
       root.removeEventListener('keydown', onKeyDown, true);
       container.innerHTML = '';
+      stopBannerTimer();
       setClass(banner, HIDDEN_CLASS, true);
     },
   };

@@ -1281,7 +1281,7 @@ export const createSession = (deps: SessionDeps): Session => {
    * always has. Returns whether any index was loaded.
    */
   const restoreOnLaunch = async (): Promise<boolean> => {
-    let loadedAny = false;
+    const loadedDecks: Deck[] = [];
     for (const deck of activeFirst()) {
       deck.phases.running('index', 0, 'Loading the saved index');
       const loaded = await deck.videoIndex.load();
@@ -1293,13 +1293,10 @@ export const createSession = (deps: SessionDeps): Session => {
       refreshIndexStats(deck.videoIndex.snapshot().builtAt);
       deck.lastCompleteIndexCount.set(deck.videoIndex.count());
       startupRescanOwed.set(true);
-      if (deck.videoIndex.needsMeasurement()) {
-        await deck.videoIndex.measure(reportIndexProgress(deck));
-      }
       finishIndex(deck, true);
-      loadedAny = true;
+      loadedDecks.push(deck);
     }
-    if (!loadedAny) return false;
+    if (loadedDecks.length === 0) return false;
 
     // The saved indexes stand in for pressing Index, so the periodic check runs
     // from here on - and picks up any deck whose own index was not there.
@@ -1325,6 +1322,34 @@ export const createSession = (deps: SessionDeps): Session => {
     // A saved queue means the queues were asked for last time, so every deck's
     // is carried on with; none at all waits for Queue as it always has.
     if (restoredAny && queueRestored.get()) requestQueues();
+
+    // Lengths still missing are measured last, and where it can be seen. A deck
+    // added with the length bias on is measured for as long as its library is
+    // big, and its index is saved part-way; a restart in the middle used to
+    // finish the job here, before the saved queues were read back and under
+    // the selected deck's name - so the start screen showed an index that was
+    // done, a queue that was empty, and buttons that did nothing for hours.
+    const unmeasured = loadedDecks.filter(
+      (deck) => isCurrent(deck) && deck.videoIndex.needsMeasurement(),
+    );
+    try {
+      for (let position = 0; position < unmeasured.length; position += 1) {
+        const deck = unmeasured[position];
+        if (deck === undefined || !isCurrent(deck)) continue;
+        indexRun.set({ deckId: deck.id, position, total: unmeasured.length });
+        const measured = await attemptAsync(() =>
+          deck.videoIndex.measure(reportIndexProgress(deck)),
+        );
+        if (!measured.ok) {
+          logger.error(`${deckPrefix(deck)}measuring video lengths failed`, measured.error);
+        }
+        // Done either way: the index is whole, and a video with no length
+        // counts as an average one.
+        finishIndex(deck, true);
+      }
+    } finally {
+      indexRun.set(null);
+    }
     return true;
   };
 
@@ -1426,23 +1451,33 @@ export const createSession = (deps: SessionDeps): Session => {
    */
   const applyUpdate = async (need: UpdateNeed): Promise<void> => {
     if (need === 'reindex') {
-      for (const deck of activeFirst()) {
-        if (!isCurrent(deck)) continue;
-        if (!deck.videoIndex.needsRebuild() && !deck.videoIndex.needsMeasurement()) continue;
-        shared.setUpdate({ reindex: true, stage: 'reindexing', message: describeUpdate(need) });
-        const complete = deck.videoIndex.needsRebuild()
-          ? await rebuildIndex(deck, reportIndexProgress(deck))
-          : (await deck.videoIndex.measure(reportIndexProgress(deck)), true);
+      const owed = activeFirst().filter(
+        (deck) => deck.videoIndex.needsRebuild() || deck.videoIndex.needsMeasurement(),
+      );
+      try {
+        for (let position = 0; position < owed.length; position += 1) {
+          const deck = owed[position];
+          if (deck === undefined || !isCurrent(deck)) continue;
+          // Shown on the index step whichever deck is selected: scanning a new
+          // deck holds the other steps back, and that has to be visible.
+          indexRun.set({ deckId: deck.id, position, total: owed.length });
+          shared.setUpdate({ reindex: true, stage: 'reindexing', message: describeUpdate(need) });
+          const complete = deck.videoIndex.needsRebuild()
+            ? await rebuildIndex(deck, reportIndexProgress(deck))
+            : (await deck.videoIndex.measure(reportIndexProgress(deck)), true);
 
-        // A fresh install ships no directories, so its first index ends in the
-        // terminal error state. Pointing the settings at real videos is the fix
-        // for exactly that, and it must not also require a restart.
-        if (deck.videoIndex.count() === 0) {
-          deck.phases.fail('index', emptyIndexFailure(deck, complete).message);
-          deck.requeueOwed.set(false);
-          continue;
+          // A fresh install ships no directories, so its first index ends in the
+          // terminal error state. Pointing the settings at real videos is the fix
+          // for exactly that, and it must not also require a restart.
+          if (deck.videoIndex.count() === 0) {
+            deck.phases.fail('index', emptyIndexFailure(deck, complete).message);
+            deck.requeueOwed.set(false);
+            continue;
+          }
+          finishIndex(deck, complete);
         }
-        finishIndex(deck, complete);
+      } finally {
+        indexRun.set(null);
       }
     }
 
